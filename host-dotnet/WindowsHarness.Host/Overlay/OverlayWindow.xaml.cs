@@ -298,13 +298,13 @@ public partial class OverlayWindow : Window
     }
 
     /// <summary>Expand into the reader popup reporting a failure.</summary>
-    public void ShowFailure(string message)
+    public void ShowFailure(string message, bool followupAvailable = false)
     {
         ReaderHint.Text = "copied to clipboard · Esc or ✕ to close";
         if (!_pillMode)
         {
             SwitchToReader("pi-os — failed", message, markdown: false);
-            DisableFollowup("follow-up unavailable after failure");
+            SetFollowupAvailability(followupAvailable, "follow-up unavailable after failure");
             return;
         }
 
@@ -312,7 +312,7 @@ public partial class OverlayWindow : Window
         BeginTerminalFlash(() =>
         {
             SwitchToReader("pi-os — failed", message, markdown: false);
-            DisableFollowup("follow-up unavailable after failure");
+            SetFollowupAvailability(followupAvailable, "follow-up unavailable after failure");
         });
     }
 
@@ -340,10 +340,10 @@ public partial class OverlayWindow : Window
         }
     }
 
-    private void SetFollowupAvailability(bool available)
+    private void SetFollowupAvailability(bool available, string unavailableHint = "conversation ended — start a new task")
     {
         if (available) EnableFollowup();
-        else DisableFollowup("conversation ended — start a new task");
+        else DisableFollowup(unavailableHint);
     }
 
     private void DisableFollowup(string hint)
@@ -430,7 +430,7 @@ public partial class OverlayWindow : Window
     {
         if (failure)
         {
-            ShowFailure(text);
+            ShowFailure(text, followupAvailable);
         }
         else
         {
@@ -773,7 +773,13 @@ public partial class OverlayWindow : Window
     private void UpdateElapsedLabel()
     {
         var elapsed = DateTime.UtcNow - _pillStartedAt;
-        ElapsedTimeLabel.Text = $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:D2}";
+        var next = $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:D2}";
+        var lengthChanged = ElapsedTimeLabel.Text.Length != next.Length;
+        ElapsedTimeLabel.Text = next;
+        if (lengthChanged && _pillMode && !_terminal)
+        {
+            ResizeToContent();
+        }
     }
 
     private void StopElapsedTimer()
@@ -787,14 +793,29 @@ public partial class OverlayWindow : Window
     /// activity label changes, so the capsule always wraps its content
     /// (mock behavior) instead of clipping or leaving trailing gaps.
     /// Measures PillContent, not PillPanel: the Border's DropShadow effect
-    /// adds blur padding to its desired size, which would inflate the window.</summary>
+    /// adds blur padding to its desired size, which would inflate the window.
+    /// Includes PillPanel's BorderThickness and rounds up subpixel widths so
+    /// WPF never applies a LayoutClip to the inner StackPanel (which would
+    /// slice off the left side of PulseHalo).</summary>
     private void ResizeToContent()
     {
-        PillContent.Measure(new Size(double.PositiveInfinity, 30));
-        Width = PillContent.DesiredSize.Width + 24;   // side margins (12 + 12)
-        Height = PillContent.DesiredSize.Height + 16; // top/bottom margins (4 + 12)
+        var innerHeight = Math.Max(
+            0, PillPanel.Height - PillPanel.BorderThickness.Top - PillPanel.BorderThickness.Bottom);
+        PillContent.Measure(new Size(double.PositiveInfinity, innerHeight));
+        var (width, height) = CalculatePillWindowSize(
+            PillContent.DesiredSize.Width, PillPanel.Height, PillPanel.Margin, PillPanel.BorderThickness);
+        Width = width;
+        Height = height;
         UpdateLayout();
         ApplyPhysicalPosition();
+    }
+
+    internal static (double Width, double Height) CalculatePillWindowSize(
+        double contentDesiredWidth, double pillHeight, Thickness pillMargin, Thickness pillBorder)
+    {
+        var horizontalChrome = pillMargin.Left + pillMargin.Right + pillBorder.Left + pillBorder.Right;
+        var verticalChrome = pillMargin.Top + pillMargin.Bottom;
+        return (Math.Ceiling(contentDesiredWidth) + horizontalChrome, pillHeight + verticalChrome);
     }
 
     // Hover-revealed controls: fade AND hit-test together, so invisible

@@ -145,6 +145,75 @@ test("explicit one-shot clients do not retain sessions; new threads do not share
   assert.equal(f.transports[1]!.disposed, 1);
 });
 
+test("first-prompt provider failure preserves idle thread for follow-up; startup failure or abort still closes it", async () => {
+  let mode: "fail" | "pause" | "throw-startup" = "fail";
+  const transports: FixtureSession[] = [];
+  const host = {
+    getSnapshot: async () => ({ ok: true as const, result: snapshot }),
+    getToolNames: async () => ["window.focus", "input.click", "input.typeText", "input.pressKey", "input.keyChord", "input.scroll"],
+  } as unknown as HostClient;
+  const server = new HarnessServer({ ...loadConfig({}), port: 0, hostToken: "fixture-token", agentEnabled: true, invokeTimeoutMs: 0, capturesDir: resolve("../shared/fixtures/captures") }, {
+    hostClient: host,
+    createSession: async options => {
+      if (mode === "throw-startup") throw new Error("startup failure");
+      const session = new FixtureSession();
+      session.fail = mode === "fail";
+      if (mode === "pause") session.pause();
+      transports.push(session);
+      return new LiveAgentSession(session, new AbortController(), options);
+    },
+  });
+  const base = `http://127.0.0.1:${await server.listen()}`;
+  const req = (path: string, body?: unknown) => fetch(base + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Harness-Token": "fixture-token", "Content-Type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const settle = async (id = "thread") => {
+    for (let i = 0; i < 200; i++) {
+      const status = await (await req(`/invocations/${id}`)).json() as any;
+      if (!["queued", "running"].includes(status.state)) return status;
+      await delay(5);
+    }
+    throw new Error("Fixture did not settle");
+  };
+  try {
+    // 1. Mid-turn provider failure keeps the started session open for follow-up.
+    assert.equal((await req("/invoke", invoke)).status, 202);
+    const failed = await settle();
+    assert.equal(failed.state, "failed");
+    assert.equal(failed.followupAvailable, true);
+    assert.equal(transports[0]!.disposed, 0);
+
+    transports[0]!.fail = false;
+    assert.equal((await req("/invocations/thread/followup", { prompt: "continue after error" })).status, 202);
+    const recovered = await settle();
+    assert.equal(recovered.state, "completed");
+    assert.equal(recovered.responseText, "Answer 2");
+    assert.equal(recovered.followupAvailable, true);
+    assert.equal(transports.length, 1);
+
+    // 2. Startup failure before any prompt still closes the thread.
+    mode = "throw-startup";
+    assert.equal((await req("/invoke", { ...invoke, invocationId: "startup-fail" })).status, 202);
+    const startupFailed = await settle("startup-fail");
+    assert.equal(startupFailed.state, "failed");
+    assert.equal(startupFailed.followupAvailable, false);
+    assert.equal((await req("/invocations/startup-fail/followup", { prompt: "no" })).status, 404);
+
+    // 3. Abort during first prompt still closes the thread.
+    mode = "pause";
+    assert.equal((await req("/invoke", { ...invoke, invocationId: "aborted-first" })).status, 202);
+    for (let i = 0; i < 100 && transports.length < 2; i++) await delay(5);
+    assert.equal((await req("/invocations/aborted-first/cancel", {})).status, 202);
+    const aborted = await settle("aborted-first");
+    assert.equal(aborted.state, "aborted");
+    assert.equal(aborted.followupAvailable, false);
+    assert.equal(transports[1]!.disposed, 1);
+    assert.equal((await req("/invocations/aborted-first/followup", { prompt: "no" })).status, 404);
+  } finally { await server.close(); }
+});
+
 test("invalid/blank follow-ups are rejected; provider failure preserves idle thread for explicit retry", async () => {
   const f = await fixture();
   try {

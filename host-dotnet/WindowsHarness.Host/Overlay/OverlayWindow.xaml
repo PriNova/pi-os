@@ -141,7 +141,7 @@
                  DropShadowEffect on the Border adds blur padding to the
                  Border's desired size, which used to inflate the window and
                  leave a large gap right of the buttons. -->
-            <Grid x:Name="PillContent" Height="30">
+            <Grid x:Name="PillContent">
                 <!-- 1 px inner top highlight; radius 14 = capsule of the
                      28 px inner area (1 px border inset on each side) -->
                 <Border Margin="1" CornerRadius="14"
@@ -166,6 +166,7 @@
                                VerticalAlignment="Center" MaxWidth="150"
                                TextTrimming="CharacterEllipsis"/>
                     <TextBlock x:Name="ElapsedTimeLabel" Foreground="#FF9A9AA0" FontSize="10"
+                               Typography.NumeralAlignment="Tabular"
                                VerticalAlignment="Center" Margin="8,1,0,0"
                                Visibility="Collapsed"/>
                     <StackPanel x:Name="PillButtons" Orientation="Horizontal"

@@ -22,6 +22,7 @@ export class LiveAgentSession {
   private capture?: { responseText: string; toolCalls: number; providerError?: string };
   private closing?: Promise<void>;
   private closed = false;
+  private prompted = false;
   private readonly unsubscribe: () => void;
   constructor(
     private readonly session: SessionTransport,
@@ -56,6 +57,7 @@ export class LiveAgentSession {
     }
   }
   get supportsImages(): boolean { return this.imageSupport(); }
+  get hasPrompted(): boolean { return this.prompted; }
 
   async prompt(text: string, signal?: AbortSignal, image?: ImageContent): Promise<AgentRunResult> {
     if (this.closed) throw new Error("session_closed: Start a new task");
@@ -64,6 +66,7 @@ export class LiveAgentSession {
     this.lifetime.signal.throwIfAborted();
     const capture = { responseText: "", toolCalls: 0, providerError: undefined as string | undefined };
     this.capture = capture;
+    this.prompted = true;
     const abort = () => { this.lifetime.abort(); void this.session.abort().catch(() => {}); };
     signal?.addEventListener("abort", abort, { once: true });
     try {

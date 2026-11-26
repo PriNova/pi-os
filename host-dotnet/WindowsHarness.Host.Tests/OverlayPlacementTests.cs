@@ -127,6 +127,19 @@ public sealed class OverlayPlacementTests
         Assert.Equal(80, left);
     }
 
+    [Fact]
+    public void PillWindowSizeIncludesBorderAndRoundsUpToAvoidLayoutClip()
+    {
+        var margin = new System.Windows.Thickness(12, 4, 12, 12);
+        var border = new System.Windows.Thickness(1);
+        var (width, height) = OverlayWindow.CalculatePillWindowSize(
+            contentDesiredWidth: 184.2, pillHeight: 30, pillMargin: margin, pillBorder: border);
+
+        Assert.Equal(185 + 24 + 2, width);
+        Assert.Equal(30 + 16, height);
+        Assert.True(width - (margin.Left + margin.Right + border.Left + border.Right) >= 184.2);
+    }
+
     [Theory]
     [InlineData("Shell_TrayWnd", "explorer")]
     [InlineData("WorkerW", "another-process")]

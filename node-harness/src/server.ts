@@ -367,7 +367,8 @@ export class HarnessServer {
     } catch (error) {
       const aborted = signal.aborted;
       const message = error instanceof Error ? error.message : String(error);
-      if (aborted || !followup) await this.closeThread(record.invocationId);
+      const thread = this.threads.get(record.invocationId);
+      if (aborted || (!followup && !thread?.live?.hasPrompted)) await this.closeThread(record.invocationId);
       record.followupAvailable = this.threads.has(record.invocationId);
       if (aborted) {
         console.warn(`[invoke] ${entry.timedOut ? "timed out" : "aborted"} id=${record.invocationId}`);

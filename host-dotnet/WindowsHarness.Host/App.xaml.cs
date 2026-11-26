@@ -227,7 +227,7 @@ public partial class App : Application
                 {
                     var reason = status.FailureMessage ?? $"follow-up {status.State}";
                     _tray?.ShowToast($"pi-os — {status.State}", FirstLine(reason),
-                        () => overlay.ReopenReader(reason, failure: true));
+                        () => overlay.ReopenReader(reason, failure: true, status.FollowupAvailable));
                 }
                 return;
             }
@@ -285,11 +285,11 @@ public partial class App : Application
                 if (dismissed)
                 {
                     _tray?.ShowToast($"pi-os — {status.State}", FirstLine(reason),
-                        () => overlay.ReopenReader(reason, failure: true));
+                        () => overlay.ReopenReader(reason, failure: true, status.FollowupAvailable));
                 }
                 else
                 {
-                    overlay.ShowFailure(reason);
+                    overlay.ShowFailure(reason, status.FollowupAvailable);
                 }
                 break;
         }
