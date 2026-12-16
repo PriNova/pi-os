@@ -40,6 +40,35 @@ public sealed record ComputerUseSettingsData(
 /// <summary>Envelope returned by GET/POST /settings/computer-use.</summary>
 public sealed record ComputerUseSettingsEnvelope(ComputerUseSettingsData Current);
 
+/// <summary>Realtime voice settings (GET/POST /settings/realtime-voice).</summary>
+public sealed record RealtimeVoiceSettingsData(
+    string Voice,
+    string SystemPrompt,
+    bool HotkeyEnabled,
+    IReadOnlyList<string>? SupportedVoices = null,
+    string? DefaultPrompt = null);
+
+/// <summary>Envelope returned by GET /settings/realtime-voice.</summary>
+public sealed record RealtimeVoiceSettingsEnvelope(
+    RealtimeVoiceSettingsData Current,
+    bool AuthConfigured = false);
+
+/// <summary>Result of POST /realtime-voice/calls.</summary>
+public sealed record RealtimeVoiceCallResult(
+    bool Ok,
+    string? CallId = null,
+    string? InvocationId = null,
+    string? Sdp = null,
+    string? ErrorCode = null,
+    string? ErrorMessage = null);
+
+/// <summary>One SSE event from POST /realtime-voice/delegations.</summary>
+public sealed record RealtimeVoiceSseEvent(
+    string Type,
+    string? Activity = null,
+    string? Text = null,
+    string? Message = null);
+
 /// <summary>
 /// Sends hotkey invocations to the local TypeScript agent harness
 /// (protocol.md: POST /invoke on the node service), then polls the
@@ -56,6 +85,7 @@ public sealed class NodeInvoker
     private const int MaxConsecutivePollErrors = 5;
 
     private readonly HttpClient _client;
+    private readonly HttpClient _streamClient;
     private readonly string? _token;
 
     /// <param name="token">Shared harness auth token. In production the
@@ -74,6 +104,11 @@ public sealed class NodeInvoker
         var baseUrl = Environment.GetEnvironmentVariable("PI_OS_NODE_URL")
             ?? "http://127.0.0.1:17832";
         _client = client ?? new HttpClient { BaseAddress = new Uri(baseUrl) };
+        _streamClient = client ?? new HttpClient
+        {
+            BaseAddress = new Uri(baseUrl),
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
     }
 
     /// <summary>Submits the invocation. Returns the invocation id on
@@ -317,26 +352,331 @@ public sealed class NodeInvoker
         }
     }
 
-    /// <summary>Pulls "error.message" out of the protocol error envelope.
-    /// Responses never contain secrets or stack traces (protocol.md).</summary>
-    private static string? ExtractErrorMessage(string body)
+    /// <summary>Fetches realtime-voice settings and Codex OAuth status.</summary>
+    public async Task<RealtimeVoiceSettingsEnvelope?> GetRealtimeVoiceSettingsAsync(CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/settings/realtime-voice");
+        AddToken(request);
+        try
+        {
+            using var response = await _client.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                Log.Warn($"Realtime-voice settings request rejected: HTTP {(int)response.StatusCode}");
+                return null;
+            }
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var envelope = await JsonSerializer.DeserializeAsync<RealtimeVoiceSettingsEnvelope>(
+                stream, ContractsJson.Options, cancellationToken);
+            return envelope?.Current is null ? null : envelope;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Failed to fetch realtime-voice settings: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Updates realtime-voice settings. Returns null on success or an error reason.</summary>
+    public async Task<string?> SetRealtimeVoiceSettingsAsync(
+        string voice, string systemPrompt, bool hotkeyEnabled, CancellationToken cancellationToken = default)
+    {
+        var payload = new { voice, systemPrompt, hotkeyEnabled };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/settings/realtime-voice")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, ContractsJson.Options),
+                Encoding.UTF8, "application/json"),
+        };
+        AddToken(request);
+        try
+        {
+            using var response = await _client.SendAsync(request, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                Log.Info($"Realtime-voice settings accepted: voice={voice} hotkeyEnabled={hotkeyEnabled}");
+                return null;
+            }
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            return ExtractErrorMessage(body) ?? $"HTTP {(int)response.StatusCode}";
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Realtime-voice settings failed to reach harness: {ex.Message}");
+            return ex.Message;
+        }
+    }
+
+    /// <summary>Resets realtime-voice settings to maintained defaults.</summary>
+    public async Task<RealtimeVoiceSettingsData?> ResetRealtimeVoiceSettingsAsync(CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/settings/realtime-voice/reset");
+        AddToken(request);
+        try
+        {
+            using var response = await _client.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                Log.Warn($"Realtime-voice reset rejected: HTTP {(int)response.StatusCode}");
+                return null;
+            }
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var envelope = await JsonSerializer.DeserializeAsync<RealtimeVoiceSettingsEnvelope>(
+                stream, ContractsJson.Options, cancellationToken);
+            return envelope?.Current;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Realtime-voice reset failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Exchanges a WebRTC SDP offer with node-harness / Codex Realtime.</summary>
+    public async Task<RealtimeVoiceCallResult> CreateRealtimeVoiceCallAsync(
+        string sdp, string? contextId, bool includeScreenshot = true, CancellationToken cancellationToken = default)
+    {
+        var payload = new
+        {
+            sdp,
+            contextId,
+            includeScreenshot,
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/realtime-voice/calls")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, ContractsJson.Options),
+                Encoding.UTF8, "application/json"),
+        };
+        AddToken(request);
+        try
+        {
+            using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var (code, message) = ExtractErrorCodeAndMessage(body);
+                return new RealtimeVoiceCallResult(
+                    Ok: false,
+                    ErrorCode: code ?? "voice_error",
+                    ErrorMessage: message ?? $"Realtime voice call setup failed (HTTP {(int)response.StatusCode}).");
+            }
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var callId = OptionalString(root, "callId");
+            var invocationId = OptionalString(root, "invocationId");
+            var answerSdp = OptionalString(root, "sdp");
+            if (string.IsNullOrEmpty(callId) || string.IsNullOrEmpty(answerSdp))
+            {
+                return new RealtimeVoiceCallResult(false, ErrorCode: "voice_error", ErrorMessage: "Harness returned an incomplete voice call response.");
+            }
+            return new RealtimeVoiceCallResult(true, callId, invocationId, answerSdp);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new RealtimeVoiceCallResult(false, ErrorCode: "voice_error", ErrorMessage: ex.Message);
+        }
+    }
+
+    /// <summary>Streams a delegated voice task over SSE from POST /realtime-voice/delegations.</summary>
+    public async Task StreamRealtimeVoiceDelegationAsync(
+        string callId,
+        string itemId,
+        string input,
+        int providerEventSequence,
+        string providerEventReceivedAt,
+        Action<RealtimeVoiceSseEvent> onEvent,
+        CancellationToken cancellationToken)
+    {
+        var payload = new
+        {
+            callId,
+            itemId,
+            input,
+            providerEventSequence,
+            providerEventReceivedAt,
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/realtime-voice/delegations")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, ContractsJson.Options),
+                Encoding.UTF8, "application/json"),
+        };
+        AddToken(request);
+
+        using var response = await _streamClient.SendAsync(
+            request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var message = ExtractErrorMessage(body) ?? $"HTTP {(int)response.StatusCode}";
+            onEvent(new RealtimeVoiceSseEvent("error", Message: message));
+            return;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var dataLines = new List<string>();
+        var sawTerminalEvent = false;
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            if (line is null)
+            {
+                if (DispatchSseData(dataLines, onEvent))
+                {
+                    sawTerminalEvent = true;
+                }
+                break;
+            }
+            if (line.Length == 0)
+            {
+                if (DispatchSseData(dataLines, onEvent))
+                {
+                    sawTerminalEvent = true;
+                }
+                continue;
+            }
+            if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                dataLines.Add(line.Length > 5 && line[5] == ' ' ? line[6..] : line[5..]);
+            }
+        }
+
+        if (!sawTerminalEvent && !cancellationToken.IsCancellationRequested)
+        {
+            onEvent(new RealtimeVoiceSseEvent("error", Message: "Delegation stream ended unexpectedly."));
+        }
+    }
+
+    /// <summary>Forwards a filtered provider event to the server-side diagnostic JSONL log.
+    /// Returns the parsed harness error code (for example "voice_call_stale") on non-2xx
+    /// responses, or null on success or transport failure.</summary>
+    public async Task<string?> LogRealtimeVoiceProviderEventAsync(
+        string callId,
+        int providerEventSequence,
+        string providerEventReceivedAt,
+        JsonElement eventPayload,
+        CancellationToken cancellationToken = default)
+    {
+        var payload = new
+        {
+            callId,
+            providerEventSequence,
+            providerEventReceivedAt,
+            @event = eventPayload,
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/realtime-voice/provider-events")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, ContractsJson.Options),
+                Encoding.UTF8, "application/json"),
+        };
+        AddToken(request);
+        try
+        {
+            using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                var (code, message) = ExtractErrorCodeAndMessage(body);
+                if (string.Equals(code, "voice_call_stale", StringComparison.Ordinal))
+                {
+                    Log.Warn($"Realtime voice provider-event log rejected as stale (HTTP {(int)response.StatusCode}): {message ?? code}");
+                }
+                else
+                {
+                    Log.Info($"Realtime voice provider-event log returned HTTP {(int)response.StatusCode}");
+                }
+                return code;
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Info($"Realtime voice provider-event log failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Stops and revokes an active realtime voice call on the harness.</summary>
+    public async Task StopRealtimeVoiceCallAsync(string callId, CancellationToken cancellationToken = default)
+    {
+        var payload = new { callId };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/realtime-voice/stop")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, ContractsJson.Options),
+                Encoding.UTF8, "application/json"),
+        };
+        AddToken(request);
+        try
+        {
+            using var response = await _client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                Log.Warn($"Realtime voice stop rejected: HTTP {(int)response.StatusCode}");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Warn($"Realtime voice stop failed: {ex.Message}");
+        }
+    }
+
+    private static bool DispatchSseData(List<string> dataLines, Action<RealtimeVoiceSseEvent> onEvent)
+    {
+        if (dataLines.Count == 0) return false;
+        var raw = string.Join('\n', dataLines);
+        dataLines.Clear();
+        try
+        {
+            var evt = JsonSerializer.Deserialize<RealtimeVoiceSseEvent>(raw, ContractsJson.Options);
+            if (evt?.Type is "activity" or "done" or "error")
+            {
+                onEvent(evt);
+                return evt.Type is "done" or "error";
+            }
+        }
+        catch (JsonException ex)
+        {
+            Log.Warn($"Ignoring malformed realtime-voice SSE payload: {ex.Message}");
+        }
+        return false;
+    }
+
+    private static (string? Code, string? Message) ExtractErrorCodeAndMessage(string body)
     {
         try
         {
             using var document = JsonDocument.Parse(body);
-            if (document.RootElement.TryGetProperty("error", out var error) &&
-                error.TryGetProperty("message", out var message) &&
-                message.ValueKind == JsonValueKind.String)
+            if (document.RootElement.TryGetProperty("error", out var error))
             {
-                return message.GetString();
+                return (OptionalString(error, "code"), OptionalString(error, "message"));
             }
         }
         catch (JsonException)
         {
-            // Fall through: non-JSON body.
+            // non-JSON
         }
-        return null;
+        return (null, null);
     }
+
+    /// <summary>Pulls "error.message" out of the protocol error envelope.
+    /// Responses never contain secrets or stack traces (protocol.md).</summary>
+    private static string? ExtractErrorMessage(string body) => ExtractErrorCodeAndMessage(body).Message;
 
     /// <summary>Submits a sequential follow-up on the idle live session.
     /// Returns true when accepted (202); false when rejected or unreachable.</summary>

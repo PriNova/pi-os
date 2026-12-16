@@ -507,6 +507,23 @@ policy.
 Settings apply to each new invocation; active threads retain their initial
 `ComputerUseConfig`.
 
+### `GET /settings/realtime-voice`, `POST /settings/realtime-voice`, `POST /settings/realtime-voice/reset`
+
+Persisted at `%LOCALAPPDATA%\pi-os\realtime-voice.json` (Windows):
+
+- `GET /settings/realtime-voice`: returns `200 {"current":{"voice","systemPrompt","hotkeyEnabled","supportedVoices","defaultPrompt"},"authConfigured":boolean}` where `authConfigured` reports whether `openai-codex` OAuth is available in `ModelRuntime`.
+- `POST /settings/realtime-voice`: validates and updates `voice` (one of 25 V3 voices), `systemPrompt` (non-empty, max 20,000 chars), and `hotkeyEnabled` (boolean controlling Windows global `Ctrl+Alt+V`).
+- `POST /settings/realtime-voice/reset`: restores maintained defaults (`voice: "cove"`, `hotkeyEnabled: true`, default prompt).
+
+### Realtime Voice call lifecycle (`/realtime-voice/*`)
+
+All routes require `X-Harness-Token` and bind strictly to loopback. OAuth credentials, upstream endpoint (`https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas`), model (`gpt-live-1-codex`), and headers (`openai-alpha: quicksilver=v2`) remain server-owned inside `node-harness`.
+
+- `POST /realtime-voice/calls`: accepts `{ sdp, contextId?, invocationId?, includeScreenshot? }`. Exchanges the WebRTC SDP offer with Codex Realtime using `openai-codex` OAuth, registers a single active voice call, and returns `200 { callId, invocationId, sdp }` (`401 voice_auth` if Codex OAuth is missing, `409 voice_busy` if a call is already active).
+- `POST /realtime-voice/delegations`: accepts `{ callId, itemId, input, providerEventSequence, providerEventReceivedAt }`, rejects duplicates (`400 voice_invalid`) and queue overflow (`409 voice_busy`), and streams SSE (`text/event-stream`) events `activity` (local pill only), `done` (final answer), and `error` (confirmed failure). Thinking and intermediate assistant prose are excluded. Only the latest delegation forwards its reply to the voice provider. Runs or steers (`streamingBehavior: "steer"`) the pinned `LiveAgentSession`; the first delegation of a voice thread attaches the captured desktop context and initial screenshot when the active model supports images.
+- `POST /realtime-voice/provider-events`: appends filtered provider events to `%LOCALAPPDATA%\pi-os\logs\realtime-voice-provider-events.jsonl` (disable/override via `PI_OS_REALTIME_VOICE_EVENT_LOG`).
+- `POST /realtime-voice/stop`: revokes `{ callId }` and closes the owned voice thread.
+
 ## Invocation flow (happy path)
 
 ```text

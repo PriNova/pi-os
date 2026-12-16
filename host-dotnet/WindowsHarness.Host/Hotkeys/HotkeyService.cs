@@ -16,16 +16,23 @@ namespace WindowsHarness.Host.Hotkeys;
 public sealed class HotkeyService : IDisposable
 {
     private readonly HotkeyOptions _options;
-    private const int HotkeyId = 1;
+    private readonly int _hotkeyId;
     private bool _registered;
+
+    public bool IsRegistered => _registered;
 
     /// <summary>Raised on the WPF UI thread when the hotkey is pressed.</summary>
     public event Action? Pressed;
 
-    public HotkeyService(HotkeyOptions options) => _options = options;
+    public HotkeyService(HotkeyOptions options, int hotkeyId = 1)
+    {
+        _options = options;
+        _hotkeyId = hotkeyId;
+    }
 
     public void Start()
     {
+        if (_registered) return;
         var modifiers = HOT_KEY_MODIFIERS.MOD_NOREPEAT;
         foreach (var mod in _options.Modifiers)
         {
@@ -39,34 +46,37 @@ public sealed class HotkeyService : IDisposable
             };
         }
 
-        if (!PInvoke.RegisterHotKey(default, HotkeyId, modifiers, _options.VirtualKey))
+        if (!PInvoke.RegisterHotKey(default, _hotkeyId, modifiers, _options.VirtualKey))
         {
             throw new Win32Exception($"RegisterHotKey failed (error {System.Runtime.InteropServices.Marshal.GetLastWin32Error()}). The hotkey may already be in use.");
         }
 
         _registered = true;
         ComponentDispatcher.ThreadFilterMessage += OnThreadFilterMessage;
-        Log.Info($"Global hotkey registered: {string.Join('+', _options.Modifiers)}+0x{_options.VirtualKey:X2}");
+        Log.Info($"Global hotkey registered (id={_hotkeyId}): {string.Join('+', _options.Modifiers)}+0x{_options.VirtualKey:X2}");
     }
 
     // Signature uses the WPF mirror of MSG: message is int, wParam is IntPtr.
     private void OnThreadFilterMessage(ref MSG msg, ref bool handled)
     {
-        if (msg.message == (int)PInvoke.WM_HOTKEY && msg.wParam.ToInt64() == HotkeyId)
+        if (msg.message == (int)PInvoke.WM_HOTKEY && msg.wParam.ToInt64() == _hotkeyId)
         {
             handled = true;
-            Log.Info("Hotkey pressed");
+            Log.Info($"Hotkey pressed (id={_hotkeyId})");
             Pressed?.Invoke();
         }
     }
 
-    public void Dispose()
+    public void Stop()
     {
         if (_registered)
         {
             ComponentDispatcher.ThreadFilterMessage -= OnThreadFilterMessage;
-            PInvoke.UnregisterHotKey(default, HotkeyId);
+            PInvoke.UnregisterHotKey(default, _hotkeyId);
             _registered = false;
+            Log.Info($"Global hotkey unregistered (id={_hotkeyId})");
         }
     }
+
+    public void Dispose() => Stop();
 }

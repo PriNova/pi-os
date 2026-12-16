@@ -18,6 +18,7 @@ namespace WindowsHarness.Host.Tray;
 internal sealed class TrayService : IDisposable
 {
     private readonly NotifyIcon _icon;
+    private readonly ToolStripMenuItem _voiceMenuItem;
     private EventHandler? _toastClick;
     private bool _disposed;
 
@@ -25,9 +26,16 @@ internal sealed class TrayService : IDisposable
     /// The owner (App) owns lifetime and single-instance behavior.</summary>
     public event EventHandler? SettingsRequested;
 
+    /// <summary>Raised on the UI thread when the user toggles Realtime Voice from the tray.</summary>
+    public event EventHandler? VoiceToggleRequested;
+
     public TrayService()
     {
         var menu = new ContextMenuStrip();
+        _voiceMenuItem = new ToolStripMenuItem("Start Realtime Voice (Ctrl+Alt+V)");
+        _voiceMenuItem.Click += (_, _) => VoiceToggleRequested?.Invoke(this, EventArgs.Empty);
+        menu.Items.Add(_voiceMenuItem);
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Settings…", null, (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open logs folder", null, (_, _) => OpenLogsFolder());
@@ -42,6 +50,13 @@ internal sealed class TrayService : IDisposable
             Visible = true,
         };
         // Left-click intentionally does nothing; the hotkey is the interaction.
+    }
+
+    public void SetVoiceState(bool active, bool hotkeyEnabled)
+    {
+        if (_disposed) return;
+        var suffix = hotkeyEnabled ? " (Ctrl+Alt+V)" : "";
+        _voiceMenuItem.Text = active ? $"Stop Realtime Voice{suffix}" : $"Start Realtime Voice{suffix}";
     }
 
     /// <summary>Show a balloon toast (ux-design-notes.md: failures, plus

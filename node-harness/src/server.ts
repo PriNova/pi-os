@@ -1,15 +1,36 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { loadConfig, type HarnessConfig } from "./config.js";
 import { HostClient, type DesktopContextSnapshot, type ScreenshotRef } from "./hostClient.js";
 import { InvocationStore, type InvocationRecord } from "./invocations.js";
-import { abortError, createLiveSession, promptFirst, promptFollowup, type AgentRunOptions, type LiveAgentSession } from "./agent/agentRunner.js";
+import {
+  abortError,
+  createLiveSession,
+  prepareFirstPrompt,
+  promptFirst,
+  promptFollowup,
+  type AgentRunOptions,
+  type LiveAgentSession,
+} from "./agent/agentRunner.js";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createModelCatalogContext, listAvailableModels } from "./agent/modelCatalog.js";
 import { AgentModelSettings, type ModelSelection } from "./agent/modelSettings.js";
 import { ComputerUseSettings, validateComputerUseConfig, type ComputerUseConfig } from "./agent/computerUseSettings.js";
 import { AgentResourceSettings, TRUST_WARNING } from "./agent/resourceSettings.js";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { REALTIME_VOICE_CONFIG } from "./realtime-voice/config.js";
+import { hasOpenaiCodexAuth, resolveOpenaiCodexAuth } from "./realtime-voice/auth.js";
+import { RealtimeVoiceSettingsStore } from "./realtime-voice/settings.js";
+import { RealtimeVoiceCoordinator } from "./realtime-voice/coordinator.js";
+import { RealtimeVoiceService } from "./realtime-voice/service.js";
+import { RealtimeVoiceEventLogger, resolveRealtimeVoiceEventLogPath } from "./realtime-voice/eventLog.js";
+import {
+  RealtimeVoiceValidationError,
+  validateCallRequest,
+  validateDelegationRequest,
+  validateProviderEventLogRequest,
+  validateStopRequest,
+} from "./realtime-voice/validation.js";
 
 /**
  * Node agent harness HTTP surface per shared/protocol/protocol.md:
@@ -40,6 +61,12 @@ export interface HarnessServerOptions {
   modelSettings?: AgentModelSettings;
   computerUseSettings?: ComputerUseSettings;
   resourceSettings?: AgentResourceSettings;
+  realtimeVoiceSettings?: RealtimeVoiceSettingsStore;
+  realtimeVoiceCoordinator?: RealtimeVoiceCoordinator;
+  realtimeVoiceService?: RealtimeVoiceService;
+  realtimeVoiceEventLogger?: RealtimeVoiceEventLogger | null;
+  realtimeVoiceFetch?: typeof fetch;
+  realtimeVoiceDelegationTimeoutMs?: number;
   modelRuntimeFactory?: (trustedResources: boolean) => Promise<ModelRuntime>;
   /** Deterministic expiry clock for fixture tests. */
   now?: () => number;
@@ -52,7 +79,29 @@ interface RunningInvocation {
   timer?: NodeJS.Timeout;
 }
 
-interface ThreadEntry { live?: LiveAgentSession; expires: number; readOnly?: boolean; computerUseConfig?: ComputerUseConfig }
+interface VoiceThreadContext {
+  contextId: string;
+  snapshot: DesktopContextSnapshot & { screenshot?: ScreenshotRef | null };
+  includeScreenshot: boolean;
+  firstDelegationSubmitted: boolean;
+  firstPromptPending?: Promise<void>;
+}
+
+interface ThreadEntry {
+  live?: LiveAgentSession;
+  livePromise?: Promise<LiveAgentSession>;
+  voiceBootController?: AbortController;
+  expires: number;
+  readOnly?: boolean;
+  computerUseConfig?: ComputerUseConfig;
+  voiceContext?: VoiceThreadContext;
+}
+
+type RealtimeVoiceSseEvent =
+  | { type: "activity"; activity: string | null }
+  | { type: "done"; text: string }
+  | { type: "error"; message: string };
+
 const MAX_THREADS = 20;
 const THREAD_TTL_MS = 30 * 60_000;
 
@@ -66,6 +115,11 @@ export class HarnessServer {
   private readonly modelSettings: AgentModelSettings;
   private readonly computerUseSettings: ComputerUseSettings;
   private readonly resourceSettings: AgentResourceSettings;
+  private readonly realtimeVoiceSettings: RealtimeVoiceSettingsStore;
+  private readonly realtimeVoiceCoordinator: RealtimeVoiceCoordinator;
+  private readonly realtimeVoiceService: RealtimeVoiceService;
+  private readonly realtimeVoiceEventLogger?: RealtimeVoiceEventLogger;
+  private readonly callAbortControllers = new Map<string, AbortController>();
 
   constructor(
     private readonly config: HarnessConfig = loadConfig(),
@@ -74,6 +128,30 @@ export class HarnessServer {
     this.modelSettings = options.modelSettings ?? new AgentModelSettings();
     this.computerUseSettings = options.computerUseSettings ?? new ComputerUseSettings();
     this.resourceSettings = options.resourceSettings ?? new AgentResourceSettings();
+    this.realtimeVoiceSettings = options.realtimeVoiceSettings ?? new RealtimeVoiceSettingsStore();
+    this.realtimeVoiceCoordinator = options.realtimeVoiceCoordinator ?? new RealtimeVoiceCoordinator({
+      now: options.now,
+      onExpire: (record) => {
+        this.abortCall(record.callId, "Realtime voice call expired.");
+        if (record.ownedThread) void this.closeThread(record.invocationId);
+      },
+    });
+    this.realtimeVoiceService = options.realtimeVoiceService ?? new RealtimeVoiceService({
+      coordinator: this.realtimeVoiceCoordinator,
+      getAuth: () => this.withModelRuntime((runtime) => resolveOpenaiCodexAuth(runtime)),
+      getSettings: () => this.realtimeVoiceSettings.get(),
+      getSessionMessages: (invocationId) => this.threads.get(invocationId)?.live?.getMessages() ?? [],
+      fetchImpl: options.realtimeVoiceFetch,
+    });
+    if (options.realtimeVoiceEventLogger === null) {
+      this.realtimeVoiceEventLogger = undefined;
+    } else if (options.realtimeVoiceEventLogger !== undefined) {
+      this.realtimeVoiceEventLogger = options.realtimeVoiceEventLogger;
+    } else {
+      const logPath = resolveRealtimeVoiceEventLogPath();
+      this.realtimeVoiceEventLogger = logPath ? new RealtimeVoiceEventLogger(logPath) : undefined;
+    }
+    this.realtimeVoiceCoordinator.startPruning();
     this.options.hostClient ??= new HostClient(config);
     this.server = createServer({ maxHeaderSize: 8192, requestTimeout: 10_000, headersTimeout: 5000 }, (request, response) => {
       void this.handle(request, response);
@@ -90,17 +168,23 @@ export class HarnessServer {
     });
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
     this.stopping = true;
-    for (const id of this.threads.keys()) void this.closeThread(id);
+    this.realtimeVoiceCoordinator.stopPruning();
+    for (const callId of [...this.callAbortControllers.keys()]) {
+      this.abortCall(callId, "Server shutting down.");
+    }
+    this.realtimeVoiceCoordinator.clear();
+    for (const id of [...this.threads.keys()]) void this.closeThread(id);
     for (const entry of this.running.values()) {
       entry.controller.abort();
       if (entry.timer) clearTimeout(entry.timer);
     }
-    return new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       this.server.close((error) => (error ? reject(error) : resolve()));
       this.server.closeAllConnections();
     });
+    await this.realtimeVoiceEventLogger?.flush().catch(() => undefined);
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -173,6 +257,51 @@ export class HarnessServer {
           ` consent=${validated.value.consentMode} systemInput=${validated.value.allowSystemInput} inputGap=${validated.value.inputGapEnabled}`,
         );
         return this.json(response, 200, { current: this.computerUseSettings.get() });
+      }
+
+      if (route === "GET /settings/realtime-voice") {
+        let authConfigured = false;
+        try {
+          authConfigured = await this.withModelRuntime((runtime) => hasOpenaiCodexAuth(runtime));
+        } catch {
+          authConfigured = false;
+        }
+        return this.json(response, 200, {
+          current: this.realtimeVoiceSettings.toPayload(),
+          authConfigured,
+        });
+      }
+      if (route === "POST /settings/realtime-voice") {
+        try {
+          const body = await this.readJson(request);
+          const updated = this.realtimeVoiceSettings.update(body);
+          console.log(`[settings] realtime-voice updated: voice=${updated.voice} hotkeyEnabled=${updated.hotkeyEnabled}`);
+          return this.json(response, 200, { current: this.realtimeVoiceSettings.toPayload() });
+        } catch (error) {
+          return this.json(response, this.voiceHttpStatus(error), this.voiceErrorPayload(error));
+        }
+      }
+      if (route === "POST /settings/realtime-voice/reset") {
+        const reset = this.realtimeVoiceSettings.reset();
+        console.log(`[settings] realtime-voice reset: voice=${reset.voice} hotkeyEnabled=${reset.hotkeyEnabled}`);
+        return this.json(response, 200, { current: this.realtimeVoiceSettings.toPayload() });
+      }
+
+      if (route === "POST /realtime-voice/calls") {
+        await this.handleRealtimeVoiceCreateCall(request, response);
+        return;
+      }
+      if (route === "POST /realtime-voice/delegations") {
+        await this.handleRealtimeVoiceDelegation(request, response);
+        return;
+      }
+      if (route === "POST /realtime-voice/provider-events") {
+        await this.handleRealtimeVoiceProviderEvent(request, response);
+        return;
+      }
+      if (route === "POST /realtime-voice/stop") {
+        await this.handleRealtimeVoiceStop(request, response);
+        return;
       }
 
       const invocationMatch = /^\/invocations\/([\w-]+)$/.exec(url.pathname);
@@ -329,15 +458,31 @@ export class HarnessServer {
   }
 
   private async closeThread(id: string): Promise<void> {
+    const revokedCalls = this.realtimeVoiceCoordinator.revokeAllForThread(id);
+    for (const revoked of revokedCalls) {
+      this.abortCall(revoked.callId, "Realtime voice thread was closed.");
+    }
     const thread = this.threads.get(id);
     this.threads.delete(id); // Revoke before awaiting cleanup; startup cannot resurrect it.
+    thread?.voiceBootController?.abort();
     const record = this.invocations.get(id);
     if (record) record.followupAvailable = false;
-    await thread?.live?.close();
+    if (thread?.live) {
+      await thread.live.close();
+    } else if (thread?.livePromise) {
+      const live = await thread.livePromise.catch(() => undefined);
+      await live?.close();
+    }
   }
   private expireThreads(): void {
     for (const [id, thread] of this.threads) {
-      if (thread.expires <= (this.options.now?.() ?? Date.now()) && !this.running.has(id)) void this.closeThread(id);
+      if (
+        thread.expires <= (this.options.now?.() ?? Date.now())
+        && !this.running.has(id)
+        && !this.realtimeVoiceCoordinator.activeForThread(id)
+      ) {
+        void this.closeThread(id);
+      }
     }
   }
   private async handleFollowup(id: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -350,6 +495,9 @@ export class HarnessServer {
     if (!record) return this.json(response, 404, { error: { code: "not_found", message: "Unknown invocation" } });
     if (this.running.has(id) || record.state === "queued" || record.state === "running") {
       return this.json(response, 409, { error: { code: "not_idle", message: "The previous prompt is still running; follow-ups are sequential" } });
+    }
+    if (this.realtimeVoiceCoordinator.activeForThread(id)) {
+      return this.json(response, 409, { error: { code: "not_idle", message: "Thread has an active voice call." } });
     }
     if (!this.threads.has(id)) return this.json(response, 404, { error: { code: "session_closed", message: "The thread ended or expired. Start a new task" } });
     if (!this.invocations.requeueForFollowup(id, body.prompt.trim())) return;
@@ -558,6 +706,498 @@ export class HarnessServer {
     console.log("[roundtrip] fresh screenshot captured");
     this.invocations.addStep(record.invocationId, "desktop.captureWindow", true,
       `imageId=${capture.result.imageId}`);
+  }
+
+  // ── Realtime Voice ──────────────────────────────────────────────────────────
+
+  private voiceHttpStatus(error: unknown): number {
+    if (error instanceof RealtimeVoiceValidationError) return 400;
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === "voice_invalid") return 400;
+    if (code === "voice_auth") return 401;
+    if (code === "voice_busy" || code === "voice_call_stale" || code === "voice_session_stale") return 409;
+    return 502;
+  }
+
+  private voiceErrorPayload(error: unknown): { error: { code: string; message: string } } {
+    const code = (error as { code?: unknown } | null)?.code;
+    return {
+      error: {
+        code: typeof code === "string" ? code : "voice_error",
+        message: error instanceof Error ? error.message : String(error),
+      },
+    };
+  }
+
+  private abortCall(callId: string, reason = "Realtime voice call was stopped."): void {
+    const controller = this.callAbortControllers.get(callId);
+    if (!controller) return;
+    this.callAbortControllers.delete(callId);
+    if (!controller.signal.aborted) {
+      controller.abort(new Error(reason));
+    }
+  }
+
+  private awaitWithVoiceSignals<T>(
+    promise: Promise<T>,
+    disconnectSignal: AbortSignal,
+    interruptSignal: AbortSignal,
+  ): Promise<T> {
+    if (interruptSignal.aborted) {
+      const reason = interruptSignal.reason instanceof Error
+        ? interruptSignal.reason
+        : abortError(interruptSignal);
+      return Promise.reject(reason);
+    }
+    if (disconnectSignal.aborted) {
+      return Promise.reject(new Error("Realtime voice delegation disconnected."));
+    }
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        interruptSignal.removeEventListener("abort", onInterrupt);
+        disconnectSignal.removeEventListener("abort", onDisconnect);
+      };
+      const onInterrupt = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const reason = interruptSignal.reason instanceof Error
+          ? interruptSignal.reason
+          : abortError(interruptSignal);
+        reject(reason);
+      };
+      const onDisconnect = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("Realtime voice delegation disconnected."));
+      };
+      interruptSignal.addEventListener("abort", onInterrupt, { once: true });
+      disconnectSignal.addEventListener("abort", onDisconnect, { once: true });
+      promise.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        },
+      );
+    });
+  }
+
+  private async handleRealtimeVoiceCreateCall(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let createdThreadId: string | undefined;
+    let reservationToken: string | undefined;
+    try {
+      const payload = await this.readJson(request);
+      const callReq = validateCallRequest(payload);
+      reservationToken = this.realtimeVoiceCoordinator.reservePending();
+
+      this.expireThreads();
+      let threadId: string;
+      let ownedThread = true;
+
+      if (callReq.invocationId) {
+        if (!this.threads.has(callReq.invocationId)) {
+          const error: Error & { code?: string } = new Error("Realtime voice thread is unavailable.");
+          error.code = "voice_session_stale";
+          throw error;
+        }
+        if (this.running.has(callReq.invocationId)) {
+          const error: Error & { code?: string } = new Error("Thread has an active invocation.");
+          error.code = "voice_busy";
+          throw error;
+        }
+        threadId = callReq.invocationId;
+        ownedThread = false;
+      } else {
+        if (this.threads.size >= MAX_THREADS) {
+          const error: Error & { code?: string } = new Error("Close an existing task before starting realtime voice.");
+          error.code = "voice_busy";
+          throw error;
+        }
+        const computerUseConfig = this.computerUseSettings.get();
+        let readOnly = this.config.readOnly ?? false;
+        if (process.platform === "darwin" && !readOnly) {
+          readOnly = !(await this.hostAllowsInput());
+        }
+        const isCuaRoot = process.platform === "win32" && !readOnly
+          && computerUseConfig.backend === "cua-repl" && computerUseConfig.scope === "root";
+        const snapshot = await this.resolveVoiceSnapshot(callReq.contextId, isCuaRoot);
+        threadId = `voice-${randomUUID().replaceAll("-", "")}`;
+        createdThreadId = threadId;
+        this.threads.set(threadId, {
+          expires: (this.options.now?.() ?? Date.now()) + THREAD_TTL_MS,
+          readOnly,
+          computerUseConfig,
+          voiceContext: {
+            contextId: callReq.contextId ?? snapshot.id,
+            snapshot,
+            includeScreenshot: callReq.includeScreenshot,
+            firstDelegationSubmitted: false,
+          },
+        });
+      }
+
+      const created = await this.realtimeVoiceService.createCall(threadId, callReq.sdp, ownedThread, reservationToken);
+      createdThreadId = undefined;
+      this.callAbortControllers.set(created.callId, new AbortController());
+      const activeThread = this.threads.get(threadId);
+      if (this.config.agentEnabled && activeThread?.voiceContext && !activeThread.live && !activeThread.livePromise) {
+        void this.ensureVoiceLiveSession(threadId, activeThread).catch(() => undefined);
+      }
+      console.log(`[voice] call created id=${created.callId} thread=${created.invocationId}`);
+      this.json(response, 200, { callId: created.callId, invocationId: created.invocationId, sdp: created.sdp });
+    } catch (error) {
+      if (createdThreadId) {
+        this.threads.delete(createdThreadId);
+      }
+      this.json(response, this.voiceHttpStatus(error), this.voiceErrorPayload(error));
+    } finally {
+      if (reservationToken) {
+        this.realtimeVoiceCoordinator.releasePending(reservationToken);
+      }
+    }
+  }
+
+  private async resolveVoiceSnapshot(
+    contextId: string | undefined,
+    allowRootFallback: boolean,
+  ): Promise<DesktopContextSnapshot & { screenshot?: ScreenshotRef | null }> {
+    const emptySnapshot = (): DesktopContextSnapshot & { screenshot?: ScreenshotRef | null } => ({
+      id: contextId ?? `voice-ctx-${randomUUID().replaceAll("-", "")}`,
+      capturedAt: new Date().toISOString(),
+      cursor: { x: 0, y: 0 },
+      foregroundWindow: null,
+      windowUnderCursor: null,
+      targetWindow: null,
+      monitors: [],
+    });
+
+    if (!contextId || !this.options.hostClient) {
+      return emptySnapshot();
+    }
+
+    const outcome = await this.options.hostClient.getSnapshot(contextId);
+    if (outcome.ok) {
+      return outcome.result as DesktopContextSnapshot & { screenshot?: ScreenshotRef | null };
+    }
+    if (allowRootFallback) {
+      console.log(`[voice] advisory snapshot unavailable (${outcome.error.code}); starting from Windows desktop root`);
+      return emptySnapshot();
+    }
+    const error: Error & { code?: string } = new Error(`Pinned desktop context unavailable (${outcome.error.code})`);
+    error.code = "voice_session_stale";
+    throw error;
+  }
+
+  private async ensureVoiceLiveSession(
+    threadId: string,
+    thread: ThreadEntry,
+  ): Promise<LiveAgentSession> {
+    if (thread.live) return thread.live;
+    if (thread.livePromise) return thread.livePromise;
+
+    const hostClient = this.options.hostClient;
+    if (!hostClient) throw new Error("No host client configured");
+    const voiceContext = thread.voiceContext;
+    if (!voiceContext) throw new Error("Voice thread context is unavailable");
+
+    thread.voiceBootController ??= new AbortController();
+    if (this.stopping || this.threads.get(threadId) !== thread || thread.voiceBootController.signal.aborted) {
+      throw new Error("session_closed: Voice call closed during startup");
+    }
+
+    const runOptions: AgentRunOptions = {
+      hostClient,
+      contextId: voiceContext.contextId,
+      prompt: "",
+      includeScreenshot: voiceContext.includeScreenshot,
+      snapshot: voiceContext.snapshot,
+      capturesDir: this.config.capturesDir,
+      readOnly: thread.readOnly ?? this.config.readOnly ?? false,
+      resourceSelection: this.resourceSettings.get(),
+      computerUseConfig: thread.computerUseConfig ?? this.computerUseSettings.get(),
+      log: (line) => console.log(line),
+      modelSelection: this.modelSettings.get(),
+      signal: thread.voiceBootController.signal,
+    };
+
+    const creation = (this.options.createSession ?? createLiveSession)(runOptions).then(async (live) => {
+      if (this.stopping || this.threads.get(threadId) !== thread || thread.voiceBootController?.signal.aborted) {
+        await live.close();
+        throw new Error("session_closed: Voice call closed during startup");
+      }
+      thread.live = live;
+      return live;
+    }).finally(() => {
+      if (thread.livePromise === creation) thread.livePromise = undefined;
+    });
+
+    thread.livePromise = creation;
+    return creation;
+  }
+
+  private async handleRealtimeVoiceDelegation(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    try {
+      const payload = await this.readJson(request);
+      const delegation = validateDelegationRequest(payload);
+      const call = this.realtimeVoiceCoordinator.get(delegation.callId);
+      if (!call || call.status !== "active") {
+        const error: Error & { code?: string } = new Error("Realtime voice call is stale or stopped.");
+        error.code = "voice_call_stale";
+        throw error;
+      }
+      const thread = this.threads.get(call.invocationId);
+      if (!thread) {
+        const error: Error & { code?: string } = new Error("Realtime voice thread is unavailable.");
+        error.code = "voice_call_stale";
+        throw error;
+      }
+      if (
+        this.realtimeVoiceCoordinator.hasSeenDelegation(delegation.callId, delegation.itemId)
+        || this.realtimeVoiceCoordinator.hasActiveDelegationInput(delegation.callId, delegation.input)
+      ) {
+        this.realtimeVoiceEventLogger?.enqueueDelegation(delegation, "duplicate");
+        const error: Error & { code?: string } = new Error("Duplicate realtime voice delegation.");
+        error.code = "voice_invalid";
+        throw error;
+      }
+      if (!this.realtimeVoiceCoordinator.acquireDelegationSlot(delegation.callId)) {
+        const error: Error & { code?: string } = new Error("Realtime voice delegation queue is full.");
+        error.code = "voice_busy";
+        throw error;
+      }
+
+      this.realtimeVoiceCoordinator.markDelegationSeen(delegation.callId, delegation.itemId);
+      this.realtimeVoiceCoordinator.markDelegationInputActive(delegation.callId, delegation.input);
+      this.realtimeVoiceCoordinator.touch(delegation.callId);
+      thread.expires = (this.options.now?.() ?? Date.now()) + THREAD_TTL_MS;
+      this.realtimeVoiceEventLogger?.enqueueDelegation(delegation, "accepted");
+
+      await this.runVoiceDelegationSse(response, call.invocationId, thread, delegation.callId, delegation.input);
+    } catch (error) {
+      if (!response.headersSent) {
+        this.json(response, this.voiceHttpStatus(error), this.voiceErrorPayload(error));
+      }
+    }
+  }
+
+  private async runVoiceDelegationSse(
+    response: ServerResponse,
+    threadId: string,
+    thread: ThreadEntry,
+    callId: string,
+    input: string,
+  ): Promise<void> {
+    response.setTimeout(0);
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+
+    const disconnectController = new AbortController();
+    const interruptController = new AbortController();
+    const delegationTimeoutMs = this.options.realtimeVoiceDelegationTimeoutMs ?? REALTIME_VOICE_CONFIG.delegationTimeoutMs;
+    const timeout = setTimeout(() => {
+      if (!interruptController.signal.aborted) {
+        interruptController.abort(new Error("Realtime voice delegation timed out."));
+      }
+    }, delegationTimeoutMs);
+    timeout.unref?.();
+
+    let callController = this.callAbortControllers.get(callId);
+    if (!callController) {
+      callController = new AbortController();
+      this.callAbortControllers.set(callId, callController);
+    }
+    const forwardCallAbort = () => {
+      if (!interruptController.signal.aborted) {
+        const reason = callController.signal.reason instanceof Error
+          ? callController.signal.reason
+          : new Error("Realtime voice call was stopped.");
+        interruptController.abort(reason);
+      }
+    };
+    if (callController.signal.aborted) {
+      forwardCallAbort();
+    } else {
+      callController.signal.addEventListener("abort", forwardCallAbort, { once: true });
+    }
+
+    let finished = false;
+    let closed = false;
+    let releaseFirstPromptGate: (() => void) | undefined;
+
+    const safeWrite = (chunk: string): void => {
+      if (closed || finished) return;
+      try {
+        response.write(chunk);
+      } catch {
+        closed = true;
+      }
+    };
+    const writeEvent = (payload: RealtimeVoiceSseEvent): void => {
+      safeWrite(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    response.on("close", () => {
+      closed = true;
+      if (!disconnectController.signal.aborted) {
+        disconnectController.abort();
+      }
+    });
+
+    try {
+      if (!this.config.agentEnabled) {
+        writeEvent({ type: "done", text: "[slice] realtime voice delegation ok (PI_OS_AGENT=0)" });
+        return;
+      }
+
+      const emitActivity = (activity: string | undefined) => {
+        writeEvent({ type: "activity", activity: activity ?? null });
+      };
+      const live = await this.awaitWithVoiceSignals(
+        this.ensureVoiceLiveSession(threadId, thread),
+        disconnectController.signal,
+        interruptController.signal,
+      );
+
+      let firstOptions: {
+        preparedInput?: string;
+        image?: Awaited<ReturnType<typeof prepareFirstPrompt>>["image"];
+        onPrimaryRunStart?: () => void;
+      } | undefined;
+      const vc = thread.voiceContext;
+      if (vc) {
+        while (!vc.firstDelegationSubmitted) {
+          if (vc.firstPromptPending) {
+            await this.awaitWithVoiceSignals(
+              vc.firstPromptPending,
+              disconnectController.signal,
+              interruptController.signal,
+            );
+            continue;
+          }
+          let resolveGate!: () => void;
+          const pending = new Promise<void>((resolve) => {
+            resolveGate = resolve;
+          });
+          vc.firstPromptPending = pending;
+          releaseFirstPromptGate = () => {
+            if (vc.firstPromptPending === pending) {
+              vc.firstPromptPending = undefined;
+            }
+            resolveGate();
+          };
+
+          const hostClient = this.options.hostClient!;
+          const prepared = await this.awaitWithVoiceSignals(
+            prepareFirstPrompt(live, {
+              hostClient,
+              contextId: vc.contextId,
+              prompt: input,
+              includeScreenshot: vc.includeScreenshot,
+              snapshot: vc.snapshot,
+              capturesDir: this.config.capturesDir,
+              readOnly: thread.readOnly ?? this.config.readOnly ?? false,
+              resourceSelection: this.resourceSettings.get(),
+              computerUseConfig: thread.computerUseConfig ?? this.computerUseSettings.get(),
+              log: (line) => console.log(line),
+              modelSelection: this.modelSettings.get(),
+              signal: thread.voiceBootController?.signal ?? interruptController.signal,
+            }),
+            disconnectController.signal,
+            interruptController.signal,
+          );
+          const release = releaseFirstPromptGate;
+          firstOptions = {
+            preparedInput: prepared.userMessage,
+            image: prepared.image,
+            onPrimaryRunStart: () => {
+              vc.firstDelegationSubmitted = true;
+              release();
+            },
+          };
+          break;
+        }
+      }
+
+      const text = await live.runVoiceDelegation(
+        input,
+        { onActivity: emitActivity },
+        disconnectController.signal,
+        {
+          ...firstOptions,
+          interruptSignal: interruptController.signal,
+        },
+      );
+      this.realtimeVoiceCoordinator.touch(callId);
+      writeEvent({ type: "done", text });
+    } catch (error) {
+      if (!closed && (!disconnectController.signal.aborted || interruptController.signal.aborted)) {
+        writeEvent({
+          type: "error",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    } finally {
+      finished = true;
+      clearTimeout(timeout);
+      callController.signal.removeEventListener("abort", forwardCallAbort);
+      releaseFirstPromptGate?.();
+      this.realtimeVoiceCoordinator.releaseDelegationInput(callId, input);
+      this.realtimeVoiceCoordinator.releaseDelegationSlot(callId);
+      if (!closed && !response.writableEnded) {
+        response.end();
+      }
+    }
+  }
+
+  private async handleRealtimeVoiceProviderEvent(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    try {
+      const providerEvent = validateProviderEventLogRequest(await this.readJson(request));
+      const call = this.realtimeVoiceCoordinator.get(providerEvent.callId);
+      if (!call || call.status !== "active") {
+        const error: Error & { code?: string } = new Error("Realtime voice call is stale or stopped.");
+        error.code = "voice_call_stale";
+        throw error;
+      }
+      this.realtimeVoiceCoordinator.touch(providerEvent.callId);
+      const thread = this.threads.get(call.invocationId);
+      if (thread) {
+        thread.expires = (this.options.now?.() ?? Date.now()) + THREAD_TTL_MS;
+      }
+      await this.realtimeVoiceEventLogger?.appendProviderEvent(providerEvent).catch(() => undefined);
+      this.json(response, 200, { success: true });
+    } catch (error) {
+      this.json(response, this.voiceHttpStatus(error), this.voiceErrorPayload(error));
+    }
+  }
+
+  private async handleRealtimeVoiceStop(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    try {
+      const stop = validateStopRequest(await this.readJson(request));
+      const revoked = this.realtimeVoiceCoordinator.revoke(stop.callId);
+      if (revoked) {
+        this.abortCall(revoked.callId, "Realtime voice call was stopped.");
+        console.log(`[voice] call stopped id=${revoked.callId} thread=${revoked.invocationId}`);
+        if (revoked.ownedThread) {
+          await this.closeThread(revoked.invocationId);
+        }
+      }
+      this.json(response, 200, { success: true });
+    } catch (error) {
+      this.json(response, this.voiceHttpStatus(error), this.voiceErrorPayload(error));
+    }
   }
 
   private authorized(request: IncomingMessage): boolean {

@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { validateToolArguments, type JsonObject, type Tool } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createComputerUseExtension, validateDesktopAction } from "../src/agent/computerUseExtension.js";
+import { createComputerUseExtension, createDesktopActSchema, validateDesktopAction } from "../src/agent/computerUseExtension.js";
 import { MAX_SCREENSHOT_BYTES, loadScreenshotImage } from "../src/agent/screenshotImage.js";
+import { BROWSER_KEYS, type BrowserSession } from "../src/browser/session.js";
+import { registerBrowserTools } from "../src/browser/tools.js";
 import type { HostClient } from "../src/hostClient.js";
 
 const png = await readFile(new URL("../../shared/fixtures/captures/window.png", import.meta.url));
@@ -135,4 +138,85 @@ test("screenshot loader rejects missing, empty, oversized, non-PNG, and outside 
     await rm(root, { recursive: true, force: true });
     await rm(outside, { force: true });
   }
+});
+
+test("desktop_act and browser_act string enums emit plain JSON Schema and validate via pi-ai", () => {
+  const assertCleanStringEnum = (schema: object, expectedValues?: readonly string[]) => {
+    assert.deepEqual(Object.keys(schema), ["type", "enum"]);
+    const serialized = JSON.parse(JSON.stringify(schema)) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(serialized), ["type", "enum"]);
+    assert.equal(serialized.type, "string");
+    assert.ok(Array.isArray(serialized.enum) && serialized.enum.length > 0);
+    if (expectedValues) {
+      assert.deepEqual(serialized.enum, [...expectedValues]);
+    }
+    return serialized.enum as string[];
+  };
+
+  const call = (name: string, args: JsonObject) => ({
+    type: "toolCall" as const,
+    id: "call-1",
+    name,
+    arguments: args,
+  });
+
+  const winSchema = createDesktopActSchema("win32");
+  const macSchema = createDesktopActSchema("darwin");
+
+  const expectedDesktopActions = ["focus", "click", "type_text", "press_key", "key_chord", "scroll"];
+  assertCleanStringEnum(winSchema.properties.action, expectedDesktopActions);
+  const winKeys = assertCleanStringEnum(winSchema.properties.key);
+  assert.ok(!winKeys.includes("space"));
+  assertCleanStringEnum(winSchema.properties.modifiers.items, ["ctrl", "alt", "shift"]);
+
+  assertCleanStringEnum(macSchema.properties.action, expectedDesktopActions);
+  const macKeys = assertCleanStringEnum(macSchema.properties.key);
+  assert.ok(macKeys.includes("space"));
+  assertCleanStringEnum(macSchema.properties.modifiers.items, ["ctrl", "alt", "shift", "cmd"]);
+
+  const winTool: Tool = { name: "desktop_act", description: "Desktop Action", parameters: winSchema };
+  const macTool: Tool = { name: "desktop_act", description: "Desktop Action", parameters: macSchema };
+
+  assert.deepEqual(
+    validateToolArguments(winTool, call("desktop_act", { action: "key_chord", key: "c", modifiers: ["ctrl"] })),
+    { action: "key_chord", key: "c", modifiers: ["ctrl"] },
+  );
+  assert.deepEqual(
+    validateToolArguments(macTool, call("desktop_act", { action: "key_chord", key: "space", modifiers: ["cmd"] })),
+    { action: "key_chord", key: "space", modifiers: ["cmd"] },
+  );
+
+  assert.throws(() => validateToolArguments(winTool, call("desktop_act", { action: "drag" })), /Validation failed/);
+  assert.throws(() => validateToolArguments(winTool, call("desktop_act", { action: "press_key", key: "space" })), /Validation failed/);
+  assert.throws(() => validateToolArguments(winTool, call("desktop_act", { action: "key_chord", key: "c", modifiers: ["cmd"] })), /Validation failed/);
+  assert.throws(() => validateToolArguments(winTool, call("desktop_act", { action: "focus", contextId: "ctx-attacker" })), /Validation failed/);
+
+  assert.throws(() => validateToolArguments(macTool, call("desktop_act", { action: "press_key", key: "meta" })), /Validation failed/);
+  assert.throws(() => validateToolArguments(macTool, call("desktop_act", { action: "key_chord", key: "c", modifiers: ["super"] })), /Validation failed/);
+  assert.throws(() => validateToolArguments(macTool, call("desktop_act", { action: "focus", extra: true })), /Validation failed/);
+
+  const browserTools = new Map<string, Tool>();
+  registerBrowserTools(
+    { registerTool: (tool: Tool) => browserTools.set(tool.name, tool) } as unknown as ExtensionAPI,
+    {} as BrowserSession,
+  );
+  const browserAct = browserTools.get("browser_act");
+  assert.ok(browserAct);
+  const browserProps = (browserAct.parameters as { properties: Record<string, Record<string, unknown>> }).properties;
+
+  assertCleanStringEnum(browserProps.action!, ["click", "fill", "press", "scroll"]);
+  assertCleanStringEnum(browserProps.key!, BROWSER_KEYS);
+
+  assert.deepEqual(
+    validateToolArguments(browserAct, call("browser_act", { action: "press", ref: "el-1", key: "Enter" })),
+    { action: "press", ref: "el-1", key: "Enter" },
+  );
+  assert.deepEqual(
+    validateToolArguments(browserAct, call("browser_act", { action: "fill", ref: "el-2", text: "hello" })),
+    { action: "fill", ref: "el-2", text: "hello" },
+  );
+
+  assert.throws(() => validateToolArguments(browserAct, call("browser_act", { action: "navigate", ref: "el-1" })), /Validation failed/);
+  assert.throws(() => validateToolArguments(browserAct, call("browser_act", { action: "press", ref: "el-1", key: "Meta" })), /Validation failed/);
+  assert.throws(() => validateToolArguments(browserAct, call("browser_act", { action: "click", ref: "el-1", url: "https://example.com" })), /Validation failed/);
 });

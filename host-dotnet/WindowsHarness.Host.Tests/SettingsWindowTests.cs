@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.ExceptionServices;
@@ -13,6 +14,9 @@ public sealed class SettingsWindowTests
 {
     private const string CatalogJson =
         "{\"models\":[{\"provider\":\"fixture\",\"id\":\"model-a\",\"name\":\"Model A\",\"reasoning\":true,\"thinkingLevels\":[\"off\",\"high\"],\"supportsImages\":true}],\"current\":{\"provider\":\"fixture\",\"modelId\":\"model-a\",\"thinkingLevel\":\"high\"}}";
+
+    private const string VoiceSettingsJson =
+        "{\"current\":{\"voice\":\"cove\",\"systemPrompt\":\"Default voice prompt.\",\"hotkeyEnabled\":true,\"supportedVoices\":[\"cove\",\"ember\",\"maple\"],\"defaultPrompt\":\"Default voice prompt.\"},\"authConfigured\":true}";
 
     private sealed class FixtureHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
@@ -31,7 +35,7 @@ public sealed class SettingsWindowTests
     [Fact]
     public void FailedComputerUseLoadDisablesControlsAndSaveDoesNotOverwriteComputerUse() => OnStaAsync(async () =>
     {
-        var requests = new List<(HttpMethod Method, string Path)>();
+        var requests = new ConcurrentBag<(HttpMethod Method, string Path)>();
         using var handler = new FixtureHandler((request, _) =>
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -41,6 +45,7 @@ public sealed class SettingsWindowTests
                 "/health" => JsonResponse(HttpStatusCode.OK, "{}"),
                 "/models" => JsonResponse(HttpStatusCode.OK, CatalogJson),
                 "/settings/computer-use" when request.Method == HttpMethod.Get => JsonResponse(HttpStatusCode.InternalServerError, "{}"),
+                "/settings/realtime-voice" when request.Method == HttpMethod.Get => JsonResponse(HttpStatusCode.InternalServerError, "{}"),
                 "/settings/model" when request.Method == HttpMethod.Post => JsonResponse(HttpStatusCode.OK, "{}"),
                 _ => throw new InvalidOperationException($"Unexpected request: {request.Method} {path}"),
             });
@@ -62,13 +67,14 @@ public sealed class SettingsWindowTests
         Assert.True(await window.SaveAsync());
         Assert.Contains((HttpMethod.Post, "/settings/model"), requests);
         Assert.DoesNotContain((HttpMethod.Post, "/settings/computer-use"), requests);
+        Assert.DoesNotContain((HttpMethod.Post, "/settings/realtime-voice"), requests);
         Assert.Empty(savedEvents);
     });
 
     [Fact]
     public void LoadedComputerUseSettingsArePreservedAndPostedOnSave() => OnStaAsync(async () =>
     {
-        var requests = new List<(HttpMethod Method, string Path)>();
+        var requests = new ConcurrentBag<(HttpMethod Method, string Path)>();
         string? postedComputerUseJson = null;
         using var handler = new FixtureHandler(async (request, ct) =>
         {
@@ -79,6 +85,10 @@ public sealed class SettingsWindowTests
                 postedComputerUseJson = await request.Content!.ReadAsStringAsync(ct);
                 return JsonResponse(HttpStatusCode.OK, "{\"current\":{}}");
             }
+            if (path == "/settings/realtime-voice" && request.Method == HttpMethod.Post)
+            {
+                return JsonResponse(HttpStatusCode.OK, VoiceSettingsJson);
+            }
 
             return path switch
             {
@@ -87,6 +97,7 @@ public sealed class SettingsWindowTests
                 "/settings/computer-use" => JsonResponse(
                     HttpStatusCode.OK,
                     "{\"current\":{\"backend\":\"cua-repl\",\"scope\":\"pinned-window\",\"consentMode\":\"allowlist\",\"allowlist\":[\"calc.exe\"],\"allowSystemInput\":true,\"inputGapEnabled\":false}}"),
+                "/settings/realtime-voice" => JsonResponse(HttpStatusCode.OK, VoiceSettingsJson),
                 "/settings/model" when request.Method == HttpMethod.Post => JsonResponse(HttpStatusCode.OK, "{}"),
                 _ => throw new InvalidOperationException($"Unexpected request: {request.Method} {path}"),
             };
@@ -129,6 +140,102 @@ public sealed class SettingsWindowTests
         Assert.Equal(new[] { "calc.exe" }, doc.RootElement.GetProperty("allowlist").EnumerateArray().Select(x => x.GetString()).ToArray());
         Assert.True(doc.RootElement.GetProperty("allowSystemInput").GetBoolean());
         Assert.False(doc.RootElement.GetProperty("inputGapEnabled").GetBoolean());
+    });
+
+    [Fact]
+    public void RealtimeVoiceSettingsLoadSaveAndResetWorkCorrectly() => OnStaAsync(async () =>
+    {
+        string? postedVoiceJson = null;
+        var resetCalled = false;
+        using var handler = new FixtureHandler(async (request, ct) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/settings/realtime-voice" && request.Method == HttpMethod.Post)
+            {
+                postedVoiceJson = await request.Content!.ReadAsStringAsync(ct);
+                return JsonResponse(HttpStatusCode.OK, VoiceSettingsJson);
+            }
+            if (path == "/settings/realtime-voice/reset" && request.Method == HttpMethod.Post)
+            {
+                resetCalled = true;
+                return JsonResponse(HttpStatusCode.OK, VoiceSettingsJson);
+            }
+            return path switch
+            {
+                "/health" => JsonResponse(HttpStatusCode.OK, "{}"),
+                "/models" => JsonResponse(HttpStatusCode.OK, CatalogJson),
+                "/settings/computer-use" when request.Method == HttpMethod.Get => JsonResponse(
+                    HttpStatusCode.OK,
+                    "{\"current\":{\"backend\":\"cua-repl\",\"scope\":\"root\",\"consentMode\":\"allow\",\"allowlist\":[],\"allowSystemInput\":true,\"inputGapEnabled\":true}}"),
+                "/settings/computer-use" when request.Method == HttpMethod.Post => JsonResponse(HttpStatusCode.OK, "{\"current\":{}}"),
+                "/settings/realtime-voice" => JsonResponse(HttpStatusCode.OK, VoiceSettingsJson),
+                "/settings/model" when request.Method == HttpMethod.Post => JsonResponse(HttpStatusCode.OK, "{}"),
+                _ => throw new InvalidOperationException($"Unexpected request: {request.Method} {path}"),
+            };
+        });
+
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        var window = new SettingsWindow(new NodeInvoker("fixture-token", client));
+        var voiceSaved = new List<RealtimeVoiceSettingsData>();
+        window.RealtimeVoiceSettingsSaved += voiceSaved.Add;
+
+        await window.LoadAsync();
+        Assert.True(window.VoiceHotkeyCheck.IsChecked);
+        Assert.Equal("cove", window.VoiceBox.SelectedItem);
+        Assert.Contains("Codex OAuth: connected", window.VoiceAuthStatusLabel.Text);
+
+        window.VoiceBox.SelectedItem = "ember";
+        window.VoiceHotkeyCheck.IsChecked = false;
+        window.VoicePromptBox.Text = "Custom voice prompt.";
+
+        Assert.True(await window.ResetRealtimeVoiceAsync());
+        Assert.True(resetCalled);
+        Assert.Equal("cove", window.VoiceBox.SelectedItem);
+        Assert.True(window.VoiceHotkeyCheck.IsChecked);
+
+        window.VoiceBox.SelectedItem = "maple";
+        window.VoiceHotkeyCheck.IsChecked = false;
+        window.VoicePromptBox.Text = "Short spoken replies.";
+        Assert.True(await window.SaveAsync());
+
+        Assert.NotNull(postedVoiceJson);
+        using var doc = JsonDocument.Parse(postedVoiceJson);
+        Assert.Equal("maple", doc.RootElement.GetProperty("voice").GetString());
+        Assert.False(doc.RootElement.GetProperty("hotkeyEnabled").GetBoolean());
+        Assert.Equal("Short spoken replies.", doc.RootElement.GetProperty("systemPrompt").GetString());
+        Assert.Contains(voiceSaved, s => s.Voice == "maple" && !s.HotkeyEnabled);
+    });
+
+    [Fact]
+    public void ResetRealtimeVoicePreservesUnconfiguredAuthState() => OnStaAsync(async () =>
+    {
+        const string unconfiguredVoiceJson =
+            "{\"current\":{\"voice\":\"cove\",\"systemPrompt\":\"Default voice prompt.\",\"hotkeyEnabled\":true,\"supportedVoices\":[\"cove\",\"ember\"],\"defaultPrompt\":\"Default voice prompt.\"},\"authConfigured\":false}";
+
+        using var handler = new FixtureHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return Task.FromResult(path switch
+            {
+                "/health" => JsonResponse(HttpStatusCode.OK, "{}"),
+                "/models" => JsonResponse(HttpStatusCode.OK, CatalogJson),
+                "/settings/computer-use" => JsonResponse(
+                    HttpStatusCode.OK,
+                    "{\"current\":{\"backend\":\"cua-repl\",\"scope\":\"root\",\"consentMode\":\"allow\",\"allowlist\":[],\"allowSystemInput\":true,\"inputGapEnabled\":true}}"),
+                "/settings/realtime-voice" => JsonResponse(HttpStatusCode.OK, unconfiguredVoiceJson),
+                "/settings/realtime-voice/reset" when request.Method == HttpMethod.Post => JsonResponse(HttpStatusCode.OK, unconfiguredVoiceJson),
+                _ => throw new InvalidOperationException($"Unexpected request: {request.Method} {path}"),
+            });
+        });
+
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        var window = new SettingsWindow(new NodeInvoker("fixture-token", client));
+
+        await window.LoadAsync();
+        Assert.Contains("not configured", window.VoiceAuthStatusLabel.Text, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(await window.ResetRealtimeVoiceAsync());
+        Assert.Contains("not configured", window.VoiceAuthStatusLabel.Text, StringComparison.OrdinalIgnoreCase);
     });
 
     [Fact]

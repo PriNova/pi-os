@@ -23,6 +23,14 @@ public sealed record HotkeyOptions
         return Parse(raw);
     }
 
+    /// <summary>Default global toggle hotkey for Realtime Voice (Ctrl+Alt+V),
+    /// controlled via Settings → Realtime Voice.</summary>
+    public static HotkeyOptions VoiceDefault() => new()
+    {
+        Modifiers = ["Ctrl", "Alt"],
+        VirtualKey = (ushort)'V',
+    };
+
     public static HotkeyOptions Parse(string raw)
     {
         var parts = raw.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);

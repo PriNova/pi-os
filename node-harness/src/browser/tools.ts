@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "../agent/stringEnum.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BROWSER_KEYS, type BrowserSession } from "./session.js";
 
@@ -33,9 +33,9 @@ export function registerBrowserTools(pi: ExtensionAPI, browser: BrowserSession) 
     name: "browser_act", label: "Act in Brave Tab",
     description: "Click, fill, press a key or scroll a reference from the latest browser_snapshot in the same pinned tab. Fill replaces field content. Scroll deltaY is CSS pixels (positive down). No arbitrary scripts, target IDs, URLs or saved-credential extraction. Clearly marked username/password fields require the native pi-os Settings opt-in.",
     parameters: Type.Object({
-      action: StringEnum(["click", "fill", "press", "scroll"] as const),
+      action: stringEnum(["click", "fill", "press", "scroll"] as const),
       ref: Type.String({ maxLength: 100 }), text: Type.Optional(Type.String({ maxLength: 20_000 })),
-      key: Type.Optional(StringEnum(BROWSER_KEYS)), deltaY: Type.Optional(Type.Number({ minimum: -3000, maximum: 3000 })),
+      key: Type.Optional(stringEnum(BROWSER_KEYS)), deltaY: Type.Optional(Type.Number({ minimum: -3000, maximum: 3000 })),
     }, { additionalProperties: false }),
     async execute(_id, params, signal) {
       const result = await browser.act(params, signal);

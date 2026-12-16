@@ -35,10 +35,16 @@ public partial class SettingsWindow : Window
     private bool _populating;
     /// <summary>True only when GET /settings/computer-use succeeded; prevents Save from overwriting stored settings with defaults.</summary>
     private bool _computerUseLoaded;
+    /// <summary>True only when GET /settings/realtime-voice succeeded.</summary>
+    private bool _realtimeVoiceLoaded;
+    private bool _voiceAuthConfigured;
     private bool _closed;
 
     /// <summary>Raised after computer-use settings are persisted to the node harness.</summary>
     public event Action<ComputerUseSettingsData>? ComputerUseSettingsSaved;
+
+    /// <summary>Raised after realtime-voice settings are persisted to the node harness.</summary>
+    public event Action<RealtimeVoiceSettingsData>? RealtimeVoiceSettingsSaved;
 
     public SettingsWindow(NodeInvoker invoker)
     {
@@ -92,9 +98,11 @@ public partial class SettingsWindow : Window
                             + "(pi /login or a provider API key), then reopen settings.");
                         return;
                     }
-                    ComputerUseSettingsData? computerUse = await _invoker.GetComputerUseSettingsAsync(ct);
+                    var computerUseTask = _invoker.GetComputerUseSettingsAsync(ct);
+                    var voiceSettingsTask = _invoker.GetRealtimeVoiceSettingsAsync(ct);
+                    await Task.WhenAll(computerUseTask, voiceSettingsTask);
                     ct.ThrowIfCancellationRequested();
-                    PopulateFromCatalog(catalog, computerUse);
+                    PopulateFromCatalog(catalog, computerUseTask.Result, voiceSettingsTask.Result);
                     return;
                 }
                 if (!result.CanRetry)
@@ -117,7 +125,10 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void PopulateFromCatalog(ModelCatalog catalog, ComputerUseSettingsData? computerUse)
+    private void PopulateFromCatalog(
+        ModelCatalog catalog,
+        ComputerUseSettingsData? computerUse,
+        RealtimeVoiceSettingsEnvelope? voiceSettings)
     {
         _models = catalog.Models;
         _current = catalog.Current;
@@ -158,7 +169,79 @@ public partial class SettingsWindow : Window
             Status($"{_models.Count} models loaded. Computer-use settings could not be read and will not be modified on Save.");
         }
 
+        if (voiceSettings?.Current is { } voice)
+        {
+            _realtimeVoiceLoaded = true;
+            PopulateRealtimeVoiceSettings(voice, voiceSettings.AuthConfigured);
+            SetRealtimeVoiceEnabled(true);
+        }
+        else
+        {
+            _realtimeVoiceLoaded = false;
+            VoiceAuthStatusLabel.Text = "Realtime voice settings could not be read and will not be modified on Save.";
+            VoiceAuthStatusLabel.Foreground = System.Windows.Media.Brushes.IndianRed;
+            SetRealtimeVoiceEnabled(false);
+        }
+
         SaveButton.IsEnabled = true;
+    }
+
+    private void PopulateRealtimeVoiceSettings(RealtimeVoiceSettingsData voice, bool authConfigured)
+    {
+        _voiceAuthConfigured = authConfigured;
+        _populating = true;
+        var voices = voice.SupportedVoices is { Count: > 0 } ? voice.SupportedVoices : [voice.Voice];
+        VoiceBox.ItemsSource = voices;
+        VoiceBox.SelectedItem = voices.Contains(voice.Voice) ? voice.Voice : voices[0];
+        VoicePromptBox.Text = voice.SystemPrompt;
+        VoiceHotkeyCheck.IsChecked = voice.HotkeyEnabled;
+        _populating = false;
+
+        VoiceAuthStatusLabel.Text = authConfigured
+            ? "Codex OAuth: connected (ready for WebRTC Realtime Voice)."
+            : "Codex OAuth: not configured. Run `pi /login` and sign in to Codex to use Realtime Voice.";
+        VoiceAuthStatusLabel.Foreground = authConfigured
+            ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x4A, 0xDE, 0x80))
+            : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFB, 0xBF, 0x24));
+    }
+
+    private void SetRealtimeVoiceEnabled(bool enabled)
+    {
+        VoiceHotkeyCheck.IsEnabled = enabled;
+        VoiceBox.IsEnabled = enabled;
+        VoicePromptBox.IsEnabled = enabled;
+        VoiceResetButton.IsEnabled = enabled;
+    }
+
+    private RealtimeVoiceSettingsData ReadRealtimeVoiceSettings()
+    {
+        var voice = VoiceBox.SelectedItem as string ?? "cove";
+        var prompt = VoicePromptBox.Text ?? string.Empty;
+        var hotkeyEnabled = VoiceHotkeyCheck.IsChecked == true;
+        return new RealtimeVoiceSettingsData(voice, prompt, hotkeyEnabled);
+    }
+
+    private async void OnResetVoiceClick(object sender, RoutedEventArgs e)
+    {
+        await ResetRealtimeVoiceAsync();
+    }
+
+    internal async Task<bool> ResetRealtimeVoiceAsync()
+    {
+        if (!_realtimeVoiceLoaded) return false;
+        VoiceResetButton.IsEnabled = false;
+        var reset = await _invoker.ResetRealtimeVoiceSettingsAsync();
+        VoiceResetButton.IsEnabled = true;
+        if (reset is null)
+        {
+            Status("Could not reset realtime voice settings.", error: true);
+            return false;
+        }
+
+        PopulateRealtimeVoiceSettings(reset, _voiceAuthConfigured);
+        RealtimeVoiceSettingsSaved?.Invoke(reset);
+        Status("Realtime voice settings reset to defaults.");
+        return true;
     }
 
     private void PopulateComputerUseSettings(ComputerUseSettingsData settings)
@@ -250,6 +333,7 @@ public partial class SettingsWindow : Window
             EffortBox.IsEnabled = false;
             LegacyHostBackendCheck.IsEnabled = false;
             CuaOptionsPanel.IsEnabled = false;
+            SetRealtimeVoiceEnabled(false);
             SaveButton.IsEnabled = false;
         }
         // loading=false only hides the spinner; the caller enables
@@ -348,6 +432,21 @@ public partial class SettingsWindow : Window
         else
         {
             Log.Info($"Settings page applied model {provider}/{model.Id} effort={effort}, computerUse=unchanged");
+        }
+
+        if (_realtimeVoiceLoaded)
+        {
+            var voice = ReadRealtimeVoiceSettings();
+            var voiceError = await _invoker.SetRealtimeVoiceSettingsAsync(
+                voice.Voice, voice.SystemPrompt, voice.HotkeyEnabled);
+            if (voiceError is not null)
+            {
+                Status($"Not applied: {voiceError}", error: true);
+                SaveButton.IsEnabled = true;
+                return false;
+            }
+
+            RealtimeVoiceSettingsSaved?.Invoke(voice);
         }
 
         Close();

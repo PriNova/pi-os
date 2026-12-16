@@ -248,7 +248,10 @@ export async function createLiveSession(options: AgentRunOptions): Promise<LiveA
   }, () => session.model?.input.includes("image") === true);
 }
 
-export async function promptFirst(live: LiveAgentSession, options: AgentRunOptions): Promise<AgentRunResult> {
+export async function prepareFirstPrompt(
+  live: LiveAgentSession,
+  options: AgentRunOptions,
+): Promise<{ userMessage: string; image?: Awaited<ReturnType<typeof loadScreenshotImage>> }> {
   const { snapshot, prompt, capturesDir, signal } = options;
   const readOnly = options.readOnly ?? process.platform === "darwin";
   const isolated = effectiveResourceMode(process.platform, readOnly, options.resourceSelection) === "isolated";
@@ -277,7 +280,12 @@ export async function promptFirst(live: LiveAgentSession, options: AgentRunOptio
   if (signal?.aborted) throw abortError(signal);
   const image = live.supportsImages && options.includeScreenshot !== false && snapshot.screenshot?.filePath
     ? await loadScreenshotImage(snapshot.screenshot.filePath, capturesDir) : undefined;
-  return live.prompt(userMessage, signal, image);
+  return { userMessage, image };
+}
+
+export async function promptFirst(live: LiveAgentSession, options: AgentRunOptions): Promise<AgentRunResult> {
+  const { userMessage, image } = await prepareFirstPrompt(live, options);
+  return live.prompt(userMessage, options.signal, image);
 }
 
 export function promptFollowup(live: LiveAgentSession, prompt: string, signal?: AbortSignal): Promise<AgentRunResult> {

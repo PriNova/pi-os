@@ -14,10 +14,10 @@
     "cua-proto": "tsx src/cua/cli.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^0.83.0",
-    "@earendil-works/pi-coding-agent": "^0.83.0",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
     "@trycua/cua-driver": "^0.76.2",
-    "typebox": "^1.3.7",
+    "typebox": "^1.3.27",
     "ws": "8.21.3"
   },
   "devDependencies": {

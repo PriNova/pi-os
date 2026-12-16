@@ -12,7 +12,7 @@ export async function loadAgentResources(
     cwd, agentDir, extensionFactories: [extension],
     // Project resources are never trusted on Mac, even with explicit GLOBAL compatibility.
     settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted: process.platform === "darwin" ? false : !isolated }),
-    ...(isolated ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noContextFiles: true } : {}),
+    ...(isolated ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noContextFiles: true, noThemes: true } : {}),
     ...(process.platform === "darwin" && !isolated ? {
       agentsFilesOverride: (base: { agentsFiles: { path: string; content: string }[] }) => ({
         agentsFiles: base.agentsFiles.filter(file => ["AGENTS.md", "CLAUDE.md"].some(name => resolve(file.path) === resolve(join(agentDir, name)))),

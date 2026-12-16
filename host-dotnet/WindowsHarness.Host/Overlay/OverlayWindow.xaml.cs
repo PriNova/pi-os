@@ -100,6 +100,9 @@ public partial class OverlayWindow : Window
     /// <summary>Raised when the user presses the pill _ (dismiss; result arrives as a toast).</summary>
     public event Action? DismissRequested;
 
+    /// <summary>Raised when the user clicks the Prompt Voice button to enter interactive voice mode.</summary>
+    public event Action? VoiceRequested;
+
     /// <summary>True while a follow-up is in flight; blocks double-submit.</summary>
     private bool _followupWorking;
 
@@ -515,6 +518,12 @@ public partial class OverlayWindow : Window
     {
         DismissRequested?.Invoke();
         Hide(); // Invocation keeps running; completion arrives as a toast.
+    }
+
+    private void OnVoiceModeClick(object sender, RoutedEventArgs e)
+    {
+        VoiceRequested?.Invoke();
+        Close();
     }
 
     // ------------------------------------------------------------------

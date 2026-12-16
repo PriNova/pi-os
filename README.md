@@ -128,6 +128,17 @@ Non-listed normal apps are denied (`CONSENT_DENIED`). Sensitive/protected apps
 still require confirmation even if listed, and `WindowsHarness.Host` remains
 always blocked.
 
+### Realtime Voice (Windows)
+
+`pi-os` supports live, two-way **Realtime Voice** on Windows using your existing **ChatGPT / Codex OAuth** subscription (`pi /login` → Codex) and WebRTC (`gpt-live-1-codex`, hosted inside a hidden WebView2 runtime with built-in echo cancellation):
+
+- **Start / stop:** Press **`Ctrl+Alt+V`** (toggled in **Settings… → Realtime Voice**), click **Voice** in the `Ctrl+Alt+Space` prompt footer, or use the system tray menu (**Start / Stop Realtime Voice**).
+- **Interactive voice mode:** Voice mode captures the active desktop context and initial screenshot (when the model supports images) and displays a compact, non-focus-stealing **Voice Pill** (`Listening` / live tool activity / `Muted`) with hover **Mute** and **Stop** controls. No text Reader or follow-up popup opens during or after voice mode.
+- **During a task** the default voice prompt allows a brief acknowledgement, then keeps progress on the pill. You can interrupt or ask for an update. Pi sends the final answer or confirmed failure to voice. Thinking text and intermediate tool-use messages stay out of the voice stream. Custom prompts are preserved.
+- **Settings:** Open tray **Settings… → Realtime Voice** to check Codex OAuth status, enable/disable the `Ctrl+Alt+V` global hotkey, pick from 25 supported V3 voices (default `cove`), edit the voice system prompt, or reset to defaults (persisted in `%LOCALAPPDATA%\pi-os\realtime-voice.json`).
+- **Safety:** Locking Windows (`Win+L`) ends any active voice call automatically. Delegated desktop tasks still enforce `cua-repl` / `host-dotnet` app consent, sensitive-app confirmations, and `pi-os` self-blocking.
+- **Diagnostics:** Filtered provider events and delegation decisions log to `%LOCALAPPDATA%\pi-os\logs\realtime-voice-provider-events.jsonl` (set `PI_OS_REALTIME_VOICE_EVENT_LOG=0` to disable, or set a custom path).
+
 ## Configuration
 
 No environment variables are required for normal use. These optional settings

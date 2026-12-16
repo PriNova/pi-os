@@ -192,6 +192,7 @@ async function runCli(argv: readonly string[]): Promise<void> {
     noSkills: true,
     noPromptTemplates: true,
     noContextFiles: true,
+    noThemes: true,
   });
   await loader.reload();
   const loadErrors = loader.getExtensions().errors;

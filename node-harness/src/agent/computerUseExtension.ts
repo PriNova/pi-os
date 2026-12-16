@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "./stringEnum.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { HostClient, ScreenshotRef } from "../hostClient.js";
 import { loadScreenshotImage } from "./screenshotImage.js";
@@ -39,12 +39,12 @@ const supportedKeys = [
 ] as const;
 
 export function createDesktopActSchema(platform: NodeJS.Platform = "win32") { return Type.Object({
-  action: StringEnum(actions),
+  action: stringEnum(actions),
   x: Type.Optional(Type.Number()),
   y: Type.Optional(Type.Number()),
   text: Type.Optional(Type.String()),
-  key: Type.Optional(StringEnum([...supportedKeys, ...(platform === "darwin" ? ["space"] : [])])),
-  modifiers: Type.Optional(Type.Array(StringEnum([...modifiers, ...(platform === "darwin" ? ["cmd"] : [])]), { minItems: 1, uniqueItems: true })),
+  key: Type.Optional(stringEnum([...supportedKeys, ...(platform === "darwin" ? ["space"] : [])])),
+  modifiers: Type.Optional(Type.Array(stringEnum([...modifiers, ...(platform === "darwin" ? ["cmd"] : [])]), { minItems: 1, uniqueItems: true })),
   deltaX: Type.Optional(Type.Number()),
   deltaY: Type.Optional(Type.Number()),
 }, { additionalProperties: false }); }

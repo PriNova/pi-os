@@ -10,17 +10,22 @@ using WindowsHarness.Host.Overlay;
 using WindowsHarness.Host.Settings;
 using WindowsHarness.Host.Supervisor;
 using WindowsHarness.Host.Tray;
+using WindowsHarness.Host.Voice;
 
 namespace WindowsHarness.Host;
 
 public partial class App : Application
 {
     private HotkeyService? _hotkey;
+    private HotkeyService? _voiceHotkey;
+    private bool _voiceHotkeyEnabled;
     private CapturePipeline? _pipeline;
     private ContextStore? _store;
     private NodeInvoker? _nodeInvoker;
     private TrayService? _tray;
     private NodeSupervisor? _supervisor;
+    private RealtimeVoiceSessionController? _voiceController;
+    private VoicePillWindow? _voicePill;
     private Task? _apiServerTask;
     private Dispatcher? _dispatcher;
     /// <summary>Settings page singleton (tray menu); null when never opened.</summary>
@@ -60,7 +65,7 @@ public partial class App : Application
                 new WindowInfoService(), new UiaInfoService(),
                 new Capture.ScreenshotService(), _store);
 
-            _hotkey = new HotkeyService(HotkeyOptions.FromEnvironment());
+            _hotkey = new HotkeyService(HotkeyOptions.FromEnvironment(), hotkeyId: 1);
             _hotkey.Pressed += () => _ = OnHotkeyAsync();
             _hotkey.Start();
 
@@ -71,12 +76,28 @@ public partial class App : Application
 
             _tray = new TrayService();
             _tray.SettingsRequested += (_, _) => _dispatcher?.BeginInvoke(ShowSettings);
+            _tray.VoiceToggleRequested += (_, _) => _ = ToggleVoiceAsync();
+
+            var voiceEngine = new WebView2VoiceEngine(_dispatcher);
+            _voiceController = new RealtimeVoiceSessionController(
+                _nodeInvoker,
+                voiceEngine,
+                () => _pipeline.CaptureAsync(includeUia: true, includeScreenshot: true));
+            _voiceController.SessionStarted += OnVoiceSessionStarted;
+            _voiceController.StateChanged += OnVoiceStateChanged;
+            _voiceController.ErrorOccurred += OnVoiceErrorOccurred;
+
+            _voiceHotkey = new HotkeyService(HotkeyOptions.VoiceDefault(), hotkeyId: 2);
+            _voiceHotkey.Pressed += () => _ = ToggleVoiceAsync();
+            _voiceHotkeyEnabled = false;
+            _tray?.SetVoiceState(_voiceController?.IsActive == true, _voiceHotkeyEnabled);
 
             var apiServer = new HostApiServer(_store, _pipeline, _supervisor.Token);
             _apiServerTask = Task.Run(apiServer.Run);
 
             // O.3: one launch covers C# + node; the child dies with us.
             _supervisor.Start();
+            _ = SyncVoiceSettingsOnStartupAsync();
         }
         catch (Exception ex)
         {
@@ -118,15 +139,27 @@ public partial class App : Application
                 model.Provider == catalog.Current?.Provider && model.Id == catalog.Current?.ModelId);
             var overlay = OverlayWindow.ShowFor(snapshot, selectedModel?.SupportsImages);
             var submitTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var voiceTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var closedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             overlay.PromptSubmitted += text => submitTcs.TrySetResult(text);
+            overlay.VoiceRequested += () => voiceTcs.TrySetResult();
             overlay.Closed += (_, _) => closedTcs.TrySetResult();
 
-            // Resumes on prompt submission OR Escape-cancel, whichever first.
-            var winner = await Task.WhenAny(submitTcs.Task, closedTcs.Task);
+            // Resumes on prompt submission, Voice switch, OR Escape-cancel, whichever first.
+            var winner = await Task.WhenAny(submitTcs.Task, voiceTcs.Task, closedTcs.Task);
 
-            // Return focus to the original target in both paths (handoff 4.4).
+            // Return focus to the original target in all paths (handoff 4.4).
             FocusService.TryRestore(snapshot.TargetWindow);
+
+            if (winner == voiceTcs.Task)
+            {
+                Log.Info($"Switching from prompt overlay to Realtime Voice ({snapshot.Id})");
+                if (_voiceController is not null)
+                {
+                    _ = _voiceController.StartAsync(snapshot);
+                }
+                return;
+            }
 
             if (winner != submitTcs.Task)
             {
@@ -322,7 +355,107 @@ public partial class App : Application
 
         Log.Info("Opening settings window from tray");
         _settingsWindow = new SettingsWindow(invoker);
+        _settingsWindow.RealtimeVoiceSettingsSaved += settings =>
+            _dispatcher?.BeginInvoke(() => ApplyVoiceHotkeyEnabled(settings.HotkeyEnabled));
         _settingsWindow.Show();
+    }
+
+    private async Task SyncVoiceSettingsOnStartupAsync()
+    {
+        var invoker = _nodeInvoker;
+        if (invoker is null) return;
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            if (await invoker.CheckHealthAsync())
+            {
+                var voiceSettings = await invoker.GetRealtimeVoiceSettingsAsync();
+                if (voiceSettings?.Current is { } current)
+                {
+                    _dispatcher?.BeginInvoke(() => ApplyVoiceHotkeyEnabled(current.HotkeyEnabled));
+                }
+                return;
+            }
+            await Task.Delay(800);
+        }
+    }
+
+    private void ApplyVoiceHotkeyEnabled(bool enabled)
+    {
+        _voiceHotkeyEnabled = enabled;
+        if (_voiceHotkey is not null)
+        {
+            if (enabled)
+            {
+                if (!_voiceHotkey.IsRegistered)
+                {
+                    try
+                    {
+                        _voiceHotkey.Start();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"Could not register Ctrl+Alt+V voice hotkey: {ex.Message}");
+                    }
+                }
+            }
+            else if (_voiceHotkey.IsRegistered)
+            {
+                _voiceHotkey.Stop();
+            }
+        }
+        _tray?.SetVoiceState(_voiceController?.IsActive == true, _voiceHotkeyEnabled);
+    }
+
+    private async Task ToggleVoiceAsync()
+    {
+        if (_voiceController is null) return;
+        await _voiceController.ToggleAsync();
+    }
+
+    private void OnVoiceSessionStarted(DesktopContextSnapshot? snapshot)
+    {
+        _dispatcher?.BeginInvoke(() =>
+        {
+            _voicePill?.Close();
+            var pill = new VoicePillWindow(snapshot);
+            pill.MuteToggleRequested += () => _ = _voiceController?.ToggleMuteAsync();
+            pill.StopRequested += () => _ = _voiceController?.StopAsync("pill_stop");
+            _voicePill = pill;
+            pill.RevealWithoutActivation();
+            if (_voiceController is not null)
+            {
+                pill.ApplyState(_voiceController.CurrentState);
+            }
+        });
+    }
+
+    private void OnVoiceStateChanged(VoiceStateSnapshot state)
+    {
+        _dispatcher?.BeginInvoke(() =>
+        {
+            var active = state.State is VoiceSessionState.Connecting
+                or VoiceSessionState.Listening
+                or VoiceSessionState.Working
+                or VoiceSessionState.Muted;
+            _tray?.SetVoiceState(active, _voiceHotkeyEnabled);
+
+            if (state.State == VoiceSessionState.Off)
+            {
+                _voicePill?.Close();
+                _voicePill = null;
+                return;
+            }
+
+            _voicePill?.ApplyState(state);
+        });
+    }
+
+    private void OnVoiceErrorOccurred(string message)
+    {
+        _dispatcher?.BeginInvoke(() =>
+        {
+            _tray?.ShowToast("pi-os — Realtime Voice", FirstLine(message));
+        });
     }
 
     private static string FirstLine(string text)
@@ -333,6 +466,14 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _voicePill?.Close();
+        _voicePill = null;
+        if (_voiceController is not null)
+        {
+            _voiceController.StopForHostExit(TimeSpan.FromSeconds(2));
+            _voiceController.Dispose();
+        }
+        _voiceHotkey?.Dispose();
         _supervisor?.Dispose();
         _tray?.Dispose();
         _hotkey?.Dispose();

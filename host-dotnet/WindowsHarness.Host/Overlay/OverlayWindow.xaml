@@ -69,6 +69,36 @@
                          Background="#FF111111" Foreground="#FFEAEAEA"
                          BorderBrush="#FF3D3D3D" CaretBrush="#FFEAEAEA"/>
                 <DockPanel Margin="2,6,0,0">
+                    <Button x:Name="VoiceModeButton" DockPanel.Dock="Right" Margin="6,0,0,0"
+                            Padding="8,3" FontSize="10.5" Cursor="Hand"
+                            Background="#FF333333" Foreground="#FFEAEAEA"
+                            BorderBrush="#FF555555" BorderThickness="1"
+                            ToolTip="Start interactive Realtime Voice mode with this desktop snapshot"
+                            Click="OnVoiceModeClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="VoiceBorder" CornerRadius="4"
+                                        Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                        Padding="{TemplateBinding Padding}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Path Data="M4,1 V5 M2.2,3.8 A1.8,1.8 0 0,0 5.8,3.8 M4,5.6 V7.2"
+                                              Stroke="{TemplateBinding Foreground}" StrokeThickness="1.3"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Width="8" Height="8" Margin="0,1,4,0" Stretch="None"/>
+                                        <TextBlock Text="Voice" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="VoiceBorder" Property="BorderBrush" Value="#FF9E9E9E"/>
+                                        <Setter TargetName="VoiceBorder" Property="Background" Value="#FF24545C"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
                     <ToggleButton x:Name="ScreenshotToggle" DockPanel.Dock="Right" IsChecked="True"
                                   Padding="8,3" FontSize="10.5" Cursor="Hand" ToolTipService.ShowOnDisabled="True"
                                   ToolTip="Include the screenshot with the initial prompt only. Local capture and later screenshot tools stay enabled.">
