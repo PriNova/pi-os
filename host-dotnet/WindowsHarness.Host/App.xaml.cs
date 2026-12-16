@@ -204,7 +204,7 @@ public partial class App : Application
                 return;
             }
 
-            overlay.CancelRequested += () => _ = invoker.CancelAsync(invocationId);
+            overlay.CancelRequested += () => { Canvas.DesktopCanvas.Clear(); _ = invoker.CancelAsync(invocationId); };
             // Live session dies with the reader window (sequential follow-ups
             // reuse it until then). Close is idempotent on the harness.
             overlay.Closed += (_, _) => _ = invoker.CloseAsync(invocationId);
@@ -441,6 +441,7 @@ public partial class App : Application
 
             if (state.State == VoiceSessionState.Off)
             {
+                Canvas.DesktopCanvas.Clear();
                 _voicePill?.Close();
                 _voicePill = null;
                 return;

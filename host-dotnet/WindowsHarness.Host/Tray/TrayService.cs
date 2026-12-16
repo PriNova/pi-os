@@ -35,6 +35,7 @@ internal sealed class TrayService : IDisposable
         _voiceMenuItem = new ToolStripMenuItem("Start Realtime Voice (Ctrl+Alt+V)");
         _voiceMenuItem.Click += (_, _) => VoiceToggleRequested?.Invoke(this, EventArgs.Empty);
         menu.Items.Add(_voiceMenuItem);
+        menu.Items.Add("Clear Desktop Canvas", null, (_, _) => Canvas.DesktopCanvas.Clear());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Settings…", null, (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty));
         menu.Items.Add(new ToolStripSeparator());

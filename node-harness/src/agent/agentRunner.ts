@@ -1,3 +1,4 @@
+import { CANVAS_TOOLS, registerCanvasTools } from "./canvasTools.js";
 import type { CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
 import {
   createAgentSession,
@@ -182,7 +183,16 @@ export async function createLiveSession(options: AgentRunOptions): Promise<LiveA
       })
     : undefined;
   const activeExtension = cuaExtension ?? hostExtension!;
-  const loader = await loadAgentResources(activeExtension, process.cwd(), getAgentDir(), isolated);
+  const canvas = process.platform === "win32" && !readOnly;
+  let imageSupport = false;
+  const extension = canvas ? {
+    name: activeExtension.name,
+    factory(pi: Parameters<typeof activeExtension.factory>[0]) {
+      activeExtension.factory(pi);
+      registerCanvasTools(pi, hostClient, contextId, capturesDir, () => imageSupport);
+    },
+  } : activeExtension;
+  const loader = await loadAgentResources(extension, process.cwd(), getAgentDir(), isolated);
 
   const modelRuntime = await ModelRuntime.create();
   const disposeProviderBootstrap = !isolated ? await registerResourceProviders(loader, modelRuntime) : undefined;
@@ -203,9 +213,9 @@ export async function createLiveSession(options: AgentRunOptions): Promise<LiveA
     resourceLoader: loader,
     sessionManager: SessionManager.inMemory(),
     ...(isolated ? {
-      tools: useCuaRepl
+      tools: [...(canvas ? CANVAS_TOOLS : []), ...(useCuaRepl
         ? [...CUA_REPL_TOOLS]
-        : readOnly ? READ_ONLY_TOOLS : [...READ_ONLY_TOOLS, ...(browser ? BROWSER_TOOLS : ["desktop_act"])],
+        : readOnly ? READ_ONLY_TOOLS : [...READ_ONLY_TOOLS, ...(browser ? BROWSER_TOOLS : ["desktop_act"])])],
     } : {}),
     ...(process.platform === "darwin" || isolated ? {
       settingsManager: SettingsManager.create(process.cwd(), getAgentDir(), { projectTrusted: false }),
@@ -227,7 +237,7 @@ export async function createLiveSession(options: AgentRunOptions): Promise<LiveA
     throw error;
   }
   const { session } = created;
-  activeExtension.setImageSupport(session.model?.input.includes("image") === true);
+  activeExtension.setImageSupport(imageSupport = session.model?.input.includes("image") === true);
   log(
     `[agent] model=${session.model ? `${session.model.provider}/${session.model.id}` : "default"}` +
     ` effort=${session.thinkingLevel}` +
@@ -242,7 +252,7 @@ export async function createLiveSession(options: AgentRunOptions): Promise<LiveA
       finally { disposeProviderBootstrap?.(); }
     }
   }, () => {
-    activeExtension.setImageSupport(session.model?.input.includes("image") === true);
+    activeExtension.setImageSupport(imageSupport = session.model?.input.includes("image") === true);
     if (!first) { hostExtension?.invalidateScreenshot(); browser?.invalidateReferences(); }
     first = false;
   }, () => session.model?.input.includes("image") === true);

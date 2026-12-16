@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { LEGACY_VOICE_PROMPT, REALTIME_VOICE_CONFIG, byteLength, isSupportedVoice } from "../src/realtime-voice/config.js";
+import { LEGACY_VOICE_PROMPT, PRE_CANVAS_VOICE_PROMPT, REALTIME_VOICE_CONFIG, byteLength, isSupportedVoice } from "../src/realtime-voice/config.js";
 import { decodeAccountIdFromToken, hasOpenaiCodexAuth, resolveOpenaiCodexAuth } from "../src/realtime-voice/auth.js";
 import { RealtimeVoiceSettingsStore } from "../src/realtime-voice/settings.js";
 import {
@@ -104,7 +104,9 @@ test("realtime-voice settings store persists, validates, and resets atomically",
     const upgraded = new RealtimeVoiceSettingsStore(file, () => {}).get();
     assert.deepEqual(upgraded, { voice: "ember", hotkeyEnabled: false, systemPrompt: REALTIME_VOICE_CONFIG.defaultSystemPrompt });
     assert.match(upgraded.systemPrompt, /remain silent/);
-    const customized = LEGACY_VOICE_PROMPT + " Speak German.";
+    store.update({ systemPrompt: PRE_CANVAS_VOICE_PROMPT });
+    assert.match(new RealtimeVoiceSettingsStore(file, () => {}).get().systemPrompt, /visual guidance/);
+    const customized = PRE_CANVAS_VOICE_PROMPT + " Speak German.";
     store.update({ systemPrompt: customized });
     assert.equal(new RealtimeVoiceSettingsStore(file, () => {}).get().systemPrompt, customized);
 

@@ -134,6 +134,29 @@ Non-listed normal apps are denied (`CONSENT_DENIED`). Sensitive/protected apps
 still require confirmation even if listed, and `WindowsHarness.Host` remains
 always blocked.
 
+### Desktop Canvas (Windows)
+
+With an image-capable model and desktop tools enabled, open the prompt or start
+Realtime Voice over an application. Try “Draw an orange circle around the File
+menu and label it. Don't click.” Keep that window in front. The annotations
+are click-through and expire after 20 seconds by default. Use **Clear Desktop
+Canvas** in the tray to dismiss them immediately.
+
+`canvas_observe` clears the previous scene and returns a fresh pinned-window
+image, frame ID and pixel viewBox. For 30 seconds, `canvas_draw` accepts
+`{frameId, id, svg, ttlMs?}`. Reuse an ID to replace a drawing. Use
+`canvas_list`, `canvas_remove` and `canvas_clear` to manage it. Observation
+does not authorize computer input.
+
+Supply SVG fragments without a root, for example
+`<circle cx="80" cy="60" r="20" stroke="orange" stroke-width="4" fill="none"/>`.
+Supported elements include groups, rectangles, circles, ellipses, lines,
+polylines, polygons, paths and plain text. Use `marker-end="url(#arrow)"` on
+stroked paths or lines. No CSS, transforms, scripts or external resources.
+Drawings stay at fixed image coordinates. Changing focus, moving the target
+or receiving a scroll notification clears them. Apps that redraw without a
+notification can leave marks out of date until cleared or expired.
+
 ### Realtime Voice (Windows)
 
 `pi-os` supports live, two-way **Realtime Voice** on Windows using your existing **ChatGPT / Codex OAuth** subscription (**Settings → Accounts → Sign in with ChatGPT**) and WebRTC (`gpt-live-1-codex`, hosted inside a hidden WebView2 runtime with built-in echo cancellation):

@@ -9,6 +9,7 @@ using Windows.Win32;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
 using WindowsHarness.Host.Automation;
 using WindowsHarness.Host.Context;
+using WindowsHarness.Host.Canvas;
 using WindowsHarness.Host.Diagnostics;
 
 namespace WindowsHarness.Host.Http;
@@ -26,6 +27,7 @@ public sealed class HostApiServer
     private static readonly HashSet<string> KnownTools =
     [
         "desktop.getContext", "desktop.refreshContext", "desktop.captureWindow", "desktop.getIdleMs",
+        "canvas.observe", "canvas.draw", "canvas.remove", "canvas.clear", "canvas.list",
         "desktop.getForegroundWindow",
         "window.focus", "input.click", "input.typeText", "input.pressKey", "input.keyChord", "input.scroll",
     ];
@@ -84,6 +86,11 @@ public sealed class HostApiServer
         {
             tools = new object[]
             {
+                Descriptor("canvas.observe", "Capture a foreground canvas frame.", ["contextId"]),
+                Descriptor("canvas.draw", "Draw an SVG fragment.", ["contextId", "frameId", "id", "svg"], ["ttlMs"]),
+                Descriptor("canvas.remove", "Remove an annotation.", ["contextId", "id"]),
+                Descriptor("canvas.list", "List annotations.", ["contextId"]),
+                Descriptor("canvas.clear", "Clear annotations.", ["contextId"]),
                 Descriptor("desktop.getContext", "Returns the pinned snapshot for a contextId.", ["contextId"]),
                 Descriptor("desktop.refreshContext", "Re-captures window/UIA metadata for the pinned target window.", ["contextId"]),
                 Descriptor("desktop.captureWindow", "Captures a fresh screenshot of the pinned target window.", ["contextId"]),
@@ -134,6 +141,29 @@ public sealed class HostApiServer
                 }
 
                 var (contextId, args) = ParseArgs(arguments);
+                if (toolName.StartsWith("canvas.", StringComparison.Ordinal))
+                {
+                    var ui = System.Windows.Application.Current.Dispatcher;
+                    var token = request.HttpContext.RequestAborted;
+                    if (toolName == "canvas.observe")
+                    {
+                        var pinned = _store.Get(contextId);
+                        if (pinned?.TargetWindow is not { } target) return OkOrFailEnvelope("unknown_context", "No pinned window.");
+                        var (generation, window) = await ui.InvokeAsync(() => DesktopCanvas.Begin(contextId, target), System.Windows.Threading.DispatcherPriority.Normal, token);
+                        var shot = await _pipeline.CaptureScreenshotAsync(pinned with { TargetWindow = window });
+                        return OkEnvelope(await ui.InvokeAsync(() => DesktopCanvas.Bind(generation, contextId, window, shot),
+                            System.Windows.Threading.DispatcherPriority.Normal, token));
+                    }
+                    if (toolName == "canvas.draw")
+                    {
+                        var drawing = SvgScene.Parse(RequiredString(args, "svg"));
+                        var ttl = OptionalNullableNumber(args, "ttlMs") ?? 20000;
+                        return OkEnvelope(await ui.InvokeAsync(() => DesktopCanvas.Draw(contextId, RequiredString(args, "frameId"),
+                            RequiredString(args, "id"), drawing, ttl), System.Windows.Threading.DispatcherPriority.Normal, token));
+                    }
+                    var id = toolName == "canvas.remove" ? RequiredString(args, "id") : null;
+                    return OkEnvelope(await ui.InvokeAsync(() => DesktopCanvas.Manage(contextId, toolName, id)));
+                }
                 if (toolName.StartsWith("desktop.", StringComparison.Ordinal))
                 {
                     var snapshot = _store.Get(contextId);
@@ -157,6 +187,8 @@ public sealed class HostApiServer
                 }
 
                 var cancellation = request.HttpContext.RequestAborted;
+                if (toolName.StartsWith("input.", StringComparison.Ordinal) && System.Windows.Application.Current is { } appHost)
+                    await appHost.Dispatcher.InvokeAsync(DesktopCanvas.Clear);
                 var result = toolName switch
                 {
                     "window.focus" => await _computerUse.FocusAsync(contextId, cancellation),
