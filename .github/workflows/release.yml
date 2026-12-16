@@ -12,7 +12,7 @@ on:
       prerelease:
         description: "Mark GitHub Release as a prerelease"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -48,9 +48,9 @@ jobs:
           PRODUCT_VERSION="${TAG#v}"
           FILE_VERSION="${BASE_VERSION}.${GITHUB_RUN_NUMBER}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            PRERELEASE="${INPUT_PRERELEASE:-true}"
+            PRERELEASE="${INPUT_PRERELEASE:-false}"
           else
-            PRERELEASE="true"
+            PRERELEASE="false"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "product_version=$PRODUCT_VERSION" >> "$GITHUB_OUTPUT"
@@ -261,17 +261,60 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate release notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          MACOS_INCLUDED: ${{ needs.build-macos.result == 'success' }}
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 --exclude="$TAG" HEAD 2>/dev/null || true)
+
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log --first-parent --pretty=format:"- %s (%h)" "${PREV_TAG}..HEAD")
+            CHANGELOG_URL="https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+          else
+            COMMITS=$(git log --first-parent --pretty=format:"- %s (%h)" -n 20 HEAD)
+            CHANGELOG_URL="https://github.com/${GITHUB_REPOSITORY}/commits/${TAG}"
+          fi
+
+          if [ -z "$COMMITS" ]; then
+            COMMITS="- Maintenance rebuild (${GITHUB_SHA::7})"
+          fi
+
+          {
+            echo "## Windows Quick Start"
+            echo ""
+            echo "1. Download \`pi-os-win-x64.zip\` from **Assets** below and extract it."
+            echo "2. Run \`pi-os.exe\` (self-contained — no separate .NET or Node.js installation required)."
+            echo "3. On first launch, Windows SmartScreen may warn that the app is unsigned; click **More info → Run anyway**."
+            echo ""
+            if [ "$MACOS_INCLUDED" = "true" ]; then
+              echo "## macOS"
+              echo ""
+              echo "Download \`pi-os-macos-arm64.zip\` from **Assets** below, extract it, and move \`pi-os.app\` to \`/Applications\`."
+            else
+              echo "*(macOS builds are available from source in \`host-macos/\` — signed GitHub release binaries are not yet published.)*"
+            fi
+            echo ""
+            echo "## What's Changed"
+            echo ""
+            printf '%s\n' "$COMMITS"
+            echo ""
+            echo "**Full Changelog**: ${CHANGELOG_URL}"
+          } > release-body.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: "pi-os ${{ needs.prepare.outputs.tag }}"
-          generate_release_notes: true
+          body_path: release-body.md
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
           files: artifacts/*

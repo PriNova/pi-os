@@ -94,8 +94,8 @@ public partial class SettingsWindow : Window
                 {
                     if (catalog.Models.Count == 0)
                     {
-                        Fail("No models available. Configure provider authentication first "
-                            + "(pi /login or a provider API key), then reopen settings.");
+                        AccountsTab.IsSelected = true;
+                        Fail("Connect an account to load models.");
                         return;
                     }
                     var computerUseTask = _invoker.GetComputerUseSettingsAsync(ct);
@@ -197,9 +197,10 @@ public partial class SettingsWindow : Window
         VoiceHotkeyCheck.IsChecked = voice.HotkeyEnabled;
         _populating = false;
 
+        VoiceLogin.Visibility = authConfigured ? Visibility.Collapsed : Visibility.Visible;
         VoiceAuthStatusLabel.Text = authConfigured
             ? "Codex OAuth: connected (ready for WebRTC Realtime Voice)."
-            : "Codex OAuth: not configured. Run `pi /login` and sign in to Codex to use Realtime Voice.";
+            : "Codex OAuth: not configured. Sign in with ChatGPT to use Realtime Voice.";
         VoiceAuthStatusLabel.Foreground = authConfigured
             ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x4A, 0xDE, 0x80))
             : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFB, 0xBF, 0x24));

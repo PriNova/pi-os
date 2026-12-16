@@ -184,7 +184,7 @@ export class RealtimeVoiceService {
       const credential = await this.getAuth();
       if (!credential) {
         const error: Error & { code?: string } = new Error(
-          "Codex OAuth is not configured. Run pi /login and sign in to Codex before enabling Realtime Voice.",
+          "Codex OAuth is not configured. Sign in with ChatGPT in Settings → Accounts before enabling Realtime Voice.",
         );
         error.code = "voice_auth";
         throw error;

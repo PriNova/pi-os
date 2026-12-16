@@ -77,7 +77,7 @@ public sealed record RealtimeVoiceSseEvent(
 /// failures are logged and reported as status values, never thrown into
 /// the UI.
 /// </summary>
-public sealed class NodeInvoker
+public sealed partial class NodeInvoker
 {
     public const string TokenEnvironmentVariable = "PI_OS_TOKEN";
 

@@ -78,7 +78,13 @@ image-capable model is selected in Settings. The active session model is checked
 again before image attachments are sent.
 On Windows, the default `cua-repl` backend (`@trycua/cua-driver`) observes and automates apps through a persistent TypeScript REPL (`cua_run_code`). On macOS—or on Windows when the legacy `host-dotnet` toggle is enabled—the agent uses `desktop_act` on the captured window to focus, click, type, press supported keys or shortcuts, and scroll. Safe action traces are written to
 `logs\host.log`; typed content is never logged. Agent mode requires pi
-authentication through `pi /login` or a provider API key.
+authentication. On Windows, open **Settings → Accounts** to sign in with ChatGPT
+or save an OpenRouter API key. The bundled SDK supplies the catalogue and login
+flow. No global pi installation is needed. If the browser cannot reach localhost,
+paste the full redirect URL into Accounts within five minutes. Credentials are
+shared with pi on the same profile. Removing one affects both apps and leaves
+environment variables such as `OPENROUTER_API_KEY` intact. Configured status
+indicates credential presence, not verified account access.
 
 ### Choosing the model
 
@@ -130,7 +136,7 @@ always blocked.
 
 ### Realtime Voice (Windows)
 
-`pi-os` supports live, two-way **Realtime Voice** on Windows using your existing **ChatGPT / Codex OAuth** subscription (`pi /login` → Codex) and WebRTC (`gpt-live-1-codex`, hosted inside a hidden WebView2 runtime with built-in echo cancellation):
+`pi-os` supports live, two-way **Realtime Voice** on Windows using your existing **ChatGPT / Codex OAuth** subscription (**Settings → Accounts → Sign in with ChatGPT**) and WebRTC (`gpt-live-1-codex`, hosted inside a hidden WebView2 runtime with built-in echo cancellation):
 
 - **Start / stop:** Press **`Ctrl+Alt+V`** (toggled in **Settings… → Realtime Voice**), click **Voice** in the `Ctrl+Alt+Space` prompt footer, or use the system tray menu (**Start / Stop Realtime Voice**).
 - **Interactive voice mode:** Voice mode captures the active desktop context and initial screenshot (when the model supports images) and displays a compact, non-focus-stealing **Voice Pill** (`Listening` / live tool activity / `Muted`) with hover **Mute** and **Stop** controls. No text Reader or follow-up popup opens during or after voice mode.

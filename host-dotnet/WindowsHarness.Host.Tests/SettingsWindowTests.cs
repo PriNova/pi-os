@@ -24,6 +24,20 @@ public sealed class SettingsWindowTests
             => respond(request, cancellationToken);
     }
 
+    [Fact]
+    public void EmptyCatalogOpensAccountsWithoutDisablingSignIn() => OnStaAsync(async () =>
+    {
+        using var handler = new FixtureHandler((request, _) => Task.FromResult(JsonResponse(HttpStatusCode.OK,
+            request.RequestUri!.AbsolutePath == "/models" ? "{\"models\":[]}" : "{}")));
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        var window = new SettingsWindow(new NodeInvoker("fixture-token", client));
+        await window.LoadAsync();
+        Assert.True(window.AccountsTab.IsSelected);
+        Assert.True(window.AccountActions.IsEnabled);
+        Assert.False(window.SaveButton.IsEnabled);
+        window.Close();
+    });
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]

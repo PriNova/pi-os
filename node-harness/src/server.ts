@@ -1,3 +1,4 @@
+import { ProviderAccounts } from "./providerAccounts.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { loadConfig, type HarnessConfig } from "./config.js";
@@ -106,6 +107,7 @@ const MAX_THREADS = 20;
 const THREAD_TTL_MS = 30 * 60_000;
 
 export class HarnessServer {
+  private readonly accounts = new ProviderAccounts();
   private readonly threads = new Map<string, ThreadEntry>();
   private stopping = false;
   readonly invocations = new InvocationStore();
@@ -170,6 +172,7 @@ export class HarnessServer {
 
   async close(): Promise<void> {
     this.stopping = true;
+    this.accounts.close();
     this.realtimeVoiceCoordinator.stopPruning();
     for (const callId of [...this.callAbortControllers.keys()]) {
       this.abortCall(callId, "Server shutting down.");
@@ -206,6 +209,14 @@ export class HarnessServer {
         return this.json(response, 401, {
           error: { code: "unauthorized", message: "Missing or wrong X-Harness-Token" },
         });
+      }
+
+      if (route === "POST /accounts") {
+        response.setHeader("Cache-Control", "no-store");
+        if (!this.config.hostToken || this.stopping) return this.json(response, 403, { state: "disabled" });
+        const command = await this.readJson(request).catch(() => null);
+        if (!command) return this.json(response, 400, { state: "invalid" });
+        return this.json(response, 200, await this.accounts.handle(command));
       }
 
       if (route === "POST /invoke") {

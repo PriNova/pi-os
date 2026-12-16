@@ -9,7 +9,7 @@ acceptance details are in [`host-macos/README.md`](host-macos/README.md).
 
 - .NET SDK 10
 - Node.js 24 or later
-- pi authentication through `pi /login` or a provider API key
+- Provider authentication via Windows Settings → Accounts, existing pi credentials or a provider API key
 
 Install the Node dependencies once:
 
