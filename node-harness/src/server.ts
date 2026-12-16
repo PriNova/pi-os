@@ -7,6 +7,7 @@ import { abortError, createLiveSession, promptFirst, promptFollowup, type AgentR
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createModelCatalogContext, listAvailableModels } from "./agent/modelCatalog.js";
 import { AgentModelSettings, type ModelSelection } from "./agent/modelSettings.js";
+import { ComputerUseSettings, validateComputerUseConfig, type ComputerUseConfig } from "./agent/computerUseSettings.js";
 import { AgentResourceSettings, TRUST_WARNING } from "./agent/resourceSettings.js";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 
@@ -37,6 +38,7 @@ export interface HarnessServerOptions {
   /** Fixture injection; production always creates the isolated SDK session. */
   createSession?: (options: AgentRunOptions) => Promise<LiveAgentSession>;
   modelSettings?: AgentModelSettings;
+  computerUseSettings?: ComputerUseSettings;
   resourceSettings?: AgentResourceSettings;
   modelRuntimeFactory?: (trustedResources: boolean) => Promise<ModelRuntime>;
   /** Deterministic expiry clock for fixture tests. */
@@ -50,7 +52,7 @@ interface RunningInvocation {
   timer?: NodeJS.Timeout;
 }
 
-interface ThreadEntry { live?: LiveAgentSession; expires: number; readOnly?: boolean }
+interface ThreadEntry { live?: LiveAgentSession; expires: number; readOnly?: boolean; computerUseConfig?: ComputerUseConfig }
 const MAX_THREADS = 20;
 const THREAD_TTL_MS = 30 * 60_000;
 
@@ -62,6 +64,7 @@ export class HarnessServer {
   private readonly server: Server;
   /** Settings-page model choice applied to every new invocation. */
   private readonly modelSettings: AgentModelSettings;
+  private readonly computerUseSettings: ComputerUseSettings;
   private readonly resourceSettings: AgentResourceSettings;
 
   constructor(
@@ -69,6 +72,7 @@ export class HarnessServer {
     private readonly options: HarnessServerOptions & { hostClient?: HostClient } = {},
   ) {
     this.modelSettings = options.modelSettings ?? new AgentModelSettings();
+    this.computerUseSettings = options.computerUseSettings ?? new ComputerUseSettings();
     this.resourceSettings = options.resourceSettings ?? new AgentResourceSettings();
     this.options.hostClient ??= new HostClient(config);
     this.server = createServer({ maxHeaderSize: 8192, requestTimeout: 10_000, headersTimeout: 5000 }, (request, response) => {
@@ -152,6 +156,23 @@ export class HarnessServer {
       if (route === "POST /settings/model") {
         await this.handleSetModel(request, response);
         return;
+      }
+
+      if (route === "GET /settings/computer-use") {
+        return this.json(response, 200, { current: this.computerUseSettings.get() });
+      }
+      if (route === "POST /settings/computer-use") {
+        const body = await this.readJson(request);
+        const validated = validateComputerUseConfig(body);
+        if (!validated.ok) {
+          return this.json(response, 400, { error: { code: "invalid_arguments", message: validated.error } });
+        }
+        const previous = this.computerUseSettings.set(validated.value);
+        console.log(
+          `[settings] computer-use switched: ${previous.backend}/${previous.scope} -> ${validated.value.backend}/${validated.value.scope}` +
+          ` consent=${validated.value.consentMode} systemInput=${validated.value.allowSystemInput} inputGap=${validated.value.inputGapEnabled}`,
+        );
+        return this.json(response, 200, { current: this.computerUseSettings.get() });
       }
 
       const invocationMatch = /^\/invocations\/([\w-]+)$/.exec(url.pathname);
@@ -395,34 +416,6 @@ export class HarnessServer {
       throw new Error("No host client configured");
     }
 
-    console.log("[context] fetching pinned context from host");
-    const outcome = await hostClient.getSnapshot(record.contextId, signal);
-
-    if (!outcome.ok) {
-      // Domain outcome as data (protocol.md): e.g. target_gone / expired.
-      console.warn(`[context] unavailable: ${outcome.error.code}`);
-      this.invocations.addStep(record.invocationId, "desktop.getContext", false,
-        `${outcome.error.code}: ${outcome.error.message}`);
-      await this.closeThread(record.invocationId);
-      throw new Error(`Pinned context unavailable (${outcome.error.code})`);
-    }
-
-    const snapshot = outcome.result;
-    // Do not persist window contents, context capabilities, or the user's prompt in logs.
-
-    const target = snapshot.targetWindow ?? snapshot.foregroundWindow;
-    console.log(`[context] target=${target?.processName ?? "?"}`);
-    this.invocations.addStep(record.invocationId, "desktop.getContext", true,
-      `target=${target?.processName ?? "?"}`);
-
-    if (!this.config.agentEnabled) {
-      // Deterministic slice mode (default): prove the round trip without an LLM.
-      await this.roundTripCapture(record, record.contextId, signal);
-      this.invocations.setResponse(record.invocationId,
-        "[slice] round-trip capture ok (PI_OS_AGENT=0)");
-      return;
-    }
-
     // A warm Mac child may outlive permission/settings changes. Negotiate the host's
     // actual input catalog for EACH session; never infer input authority from the OS alone.
     let readOnly = this.config.readOnly ?? false;
@@ -434,6 +427,68 @@ export class HarnessServer {
       await this.closeThread(record.invocationId);
       throw new Error("control_disabled: Permissions changed. Start a new task");
     }
+
+    const computerUseConfig = (followup ? thread?.computerUseConfig : undefined) ?? this.computerUseSettings.get();
+    const isCuaRoot = process.platform === "win32" && !readOnly
+      && computerUseConfig.backend === "cua-repl" && computerUseConfig.scope === "root";
+
+    let snapshot: DesktopContextSnapshot;
+    if (isCuaRoot && followup) {
+      // Windows-root CUA sessions are not pinned to the initial HWND; follow-ups
+      // continue even after the original window closes or focus moves.
+      snapshot = {
+        id: record.contextId,
+        capturedAt: record.invokedAt,
+        cursor: { x: 0, y: 0 },
+        foregroundWindow: null,
+        windowUnderCursor: null,
+        targetWindow: null,
+        monitors: [],
+      };
+    } else {
+      console.log("[context] fetching pinned context from host");
+      const outcome = await hostClient.getSnapshot(record.contextId, signal);
+
+      if (!outcome.ok) {
+        if (isCuaRoot) {
+          console.log(`[context] advisory snapshot unavailable (${outcome.error.code}); starting from Windows desktop root`);
+          this.invocations.addStep(record.invocationId, "desktop.getContext", true,
+            `root fallback (${outcome.error.code})`);
+          snapshot = {
+            id: record.contextId,
+            capturedAt: record.invokedAt,
+            cursor: { x: 0, y: 0 },
+            foregroundWindow: null,
+            windowUnderCursor: null,
+            targetWindow: null,
+            monitors: [],
+          };
+        } else {
+          // Domain outcome as data (protocol.md): e.g. target_gone / expired.
+          console.warn(`[context] unavailable: ${outcome.error.code}`);
+          this.invocations.addStep(record.invocationId, "desktop.getContext", false,
+            `${outcome.error.code}: ${outcome.error.message}`);
+          await this.closeThread(record.invocationId);
+          throw new Error(`Pinned context unavailable (${outcome.error.code})`);
+        }
+      } else {
+        snapshot = outcome.result;
+        // Do not persist window contents, context capabilities, or the user's prompt in logs.
+        const target = snapshot.targetWindow ?? snapshot.foregroundWindow;
+        console.log(`[context] target=${target?.processName ?? "?"}`);
+        this.invocations.addStep(record.invocationId, "desktop.getContext", true,
+          `target=${target?.processName ?? "?"}`);
+      }
+    }
+
+    if (!this.config.agentEnabled) {
+      // Deterministic slice mode (default): prove the round trip without an LLM.
+      await this.roundTripCapture(record, record.contextId, signal);
+      this.invocations.setResponse(record.invocationId,
+        "[slice] round-trip capture ok (PI_OS_AGENT=0)");
+      return;
+    }
+
     // Original model/resources/tool scope remain fixed for the entire thread.
     const runOptions: AgentRunOptions = {
       hostClient,
@@ -444,6 +499,7 @@ export class HarnessServer {
       capturesDir: this.config.capturesDir,
       readOnly,
       resourceSelection: this.resourceSettings.get(),
+      computerUseConfig,
       log: (line) => console.log(line),
       modelSelection: this.modelSettings.get(),
       signal,
@@ -459,7 +515,11 @@ export class HarnessServer {
         await live.close();
         throw signal?.aborted ? abortError(signal) : new Error("session_closed: Reader closed during startup");
       }
-      if (thread) { thread.live = live; thread.readOnly = readOnly; }
+      if (thread) {
+        thread.live = live;
+        thread.readOnly = readOnly;
+        thread.computerUseConfig = computerUseConfig;
+      }
     }
     let result;
     try { result = followup ? await promptFollowup(live, record.prompt, signal) : await promptFirst(live, runOptions); }

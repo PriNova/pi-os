@@ -19,6 +19,13 @@ public partial class SettingsWindow : Window
     /// before surfacing the terminal "unreachable" error.</summary>
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(800);
+    private static readonly ComputerUseSettingsData DefaultComputerUseSettings =
+        new("cua-repl", "root", "allow", [], true, true);
+
+    private const string RootScopeHint =
+        "Windows root: operates across all apps and the desktop without window focus restrictions.";
+    private const string PinnedWindowScopeHint =
+        "Pinned window: restricts CUA REPL to the single window active at Ctrl+Alt+Space.";
 
     private readonly NodeInvoker _invoker;
     private readonly CancellationTokenSource _loadCts = new();
@@ -26,12 +33,24 @@ public partial class SettingsWindow : Window
     private ModelSelectionStatus? _current;
     /// <summary>True while combos are populated programmatically.</summary>
     private bool _populating;
+    /// <summary>True only when GET /settings/computer-use succeeded; prevents Save from overwriting stored settings with defaults.</summary>
+    private bool _computerUseLoaded;
+    private bool _closed;
+
+    /// <summary>Raised after computer-use settings are persisted to the node harness.</summary>
+    public event Action<ComputerUseSettingsData>? ComputerUseSettingsSaved;
 
     public SettingsWindow(NodeInvoker invoker)
     {
         InitializeComponent();
         _invoker = invoker;
-        Closed += (_, _) => _loadCts.Cancel();
+        Closed += (_, _) =>
+        {
+            if (_closed) return;
+            _closed = true;
+            _loadCts.Cancel();
+            _loadCts.Dispose();
+        };
         Loaded += (_, _) => _ = LoadAsync();
     }
 
@@ -39,8 +58,9 @@ public partial class SettingsWindow : Window
     /// silent health-poll retries), then prefills provider/model/effort.
     /// Empty catalogs and permanent errors are terminal; temporary failures
     /// retry until <see cref="StartupTimeout"/>. Cancel closes silently.</summary>
-    private async Task LoadAsync()
+    internal async Task LoadAsync()
     {
+        if (_closed) return;
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_loadCts.Token);
         timeoutCts.CancelAfter(StartupTimeout);
         var ct = timeoutCts.Token;
@@ -72,7 +92,9 @@ public partial class SettingsWindow : Window
                             + "(pi /login or a provider API key), then reopen settings.");
                         return;
                     }
-                    PopulateFromCatalog(catalog);
+                    ComputerUseSettingsData? computerUse = await _invoker.GetComputerUseSettingsAsync(ct);
+                    ct.ThrowIfCancellationRequested();
+                    PopulateFromCatalog(catalog, computerUse);
                     return;
                 }
                 if (!result.CanRetry)
@@ -84,7 +106,7 @@ public partial class SettingsWindow : Window
                 await Task.Delay(RetryDelay, ct);
             }
         }
-        catch (OperationCanceledException) when (_loadCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (_closed)
         {
             // Window closed mid-load: nothing to report.
         }
@@ -95,7 +117,7 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void PopulateFromCatalog(ModelCatalog catalog)
+    private void PopulateFromCatalog(ModelCatalog catalog, ComputerUseSettingsData? computerUse)
     {
         _models = catalog.Models;
         _current = catalog.Current;
@@ -117,8 +139,98 @@ public partial class SettingsWindow : Window
         ProviderBox.IsEnabled = true;
         ModelBox.IsEnabled = true;
         EffortBox.IsEnabled = true;
-        Status($"{_models.Count} models with configured authentication.");
+
+        if (computerUse is not null)
+        {
+            _computerUseLoaded = true;
+            PopulateComputerUseSettings(computerUse);
+            LegacyHostBackendCheck.IsEnabled = true;
+            UpdateComputerUseControlStates();
+            Status($"{_models.Count} models with configured authentication.");
+        }
+        else
+        {
+            _computerUseLoaded = false;
+            PopulateComputerUseSettings(DefaultComputerUseSettings);
+            LegacyHostBackendCheck.IsEnabled = false;
+            CuaOptionsPanel.IsEnabled = false;
+            UpdateComputerUseControlStates();
+            Status($"{_models.Count} models loaded. Computer-use settings could not be read and will not be modified on Save.");
+        }
+
         SaveButton.IsEnabled = true;
+    }
+
+    private void PopulateComputerUseSettings(ComputerUseSettingsData settings)
+    {
+        _populating = true;
+        LegacyHostBackendCheck.IsChecked = string.Equals(settings.Backend, "host", StringComparison.Ordinal);
+        SelectTagOrDefault(ScopeBox, settings.Scope, DefaultComputerUseSettings.Scope);
+        SelectTagOrDefault(ConsentBox, settings.ConsentMode, DefaultComputerUseSettings.ConsentMode);
+        AllowlistBox.Text = string.Join(", ", settings.Allowlist ?? []);
+        AllowSystemInputCheck.IsChecked = settings.AllowSystemInput;
+        InputGapCheck.IsChecked = settings.InputGapEnabled;
+        _populating = false;
+
+        UpdateComputerUseControlStates();
+    }
+
+    private static void SelectTagOrDefault(ComboBox box, string? value, string fallback)
+    {
+        box.SelectedValue = value;
+        if (box.SelectedIndex < 0)
+        {
+            box.SelectedValue = fallback;
+        }
+    }
+
+    private void UpdateComputerUseControlStates()
+    {
+        var isCua = LegacyHostBackendCheck.IsChecked != true;
+        CuaOptionsPanel.Visibility = isCua ? Visibility.Visible : Visibility.Collapsed;
+        CuaOptionsPanel.IsEnabled = isCua && LegacyHostBackendCheck.IsEnabled;
+
+        var isPinned = string.Equals(ScopeBox.SelectedValue as string, "pinned-window", StringComparison.Ordinal);
+        ScopeHintText.Text = isPinned ? PinnedWindowScopeHint : RootScopeHint;
+
+        var isAllowlist = string.Equals(ConsentBox.SelectedValue as string, "allowlist", StringComparison.Ordinal);
+        AllowlistPanel.Visibility = isAllowlist ? Visibility.Visible : Visibility.Collapsed;
+        AllowlistBox.IsEnabled = isCua && isAllowlist && LegacyHostBackendCheck.IsEnabled;
+    }
+
+    private ComputerUseSettingsData ReadComputerUseSettings()
+    {
+        var backend = LegacyHostBackendCheck.IsChecked == true ? "host" : "cua-repl";
+        var scope = ScopeBox.SelectedValue as string ?? DefaultComputerUseSettings.Scope;
+        var consentMode = ConsentBox.SelectedValue as string ?? DefaultComputerUseSettings.ConsentMode;
+        var allowlist = (AllowlistBox.Text ?? string.Empty)
+            .Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        return new ComputerUseSettingsData(
+            Backend: backend,
+            Scope: scope,
+            ConsentMode: consentMode,
+            Allowlist: allowlist,
+            AllowSystemInput: AllowSystemInputCheck.IsChecked == true,
+            InputGapEnabled: InputGapCheck.IsChecked == true);
+    }
+
+    private void OnBackendChanged(object sender, RoutedEventArgs e)
+    {
+        if (_populating) return;
+        UpdateComputerUseControlStates();
+    }
+
+    private void OnScopeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_populating) return;
+        UpdateComputerUseControlStates();
+    }
+
+    private void OnConsentChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_populating) return;
+        UpdateComputerUseControlStates();
     }
 
     /// <summary>Terminal failure: hide the spinner, keep combos disabled.</summary>
@@ -136,6 +248,8 @@ public partial class SettingsWindow : Window
             ProviderBox.IsEnabled = false;
             ModelBox.IsEnabled = false;
             EffortBox.IsEnabled = false;
+            LegacyHostBackendCheck.IsEnabled = false;
+            CuaOptionsPanel.IsEnabled = false;
             SaveButton.IsEnabled = false;
         }
         // loading=false only hides the spinner; the caller enables
@@ -190,13 +304,20 @@ public partial class SettingsWindow : Window
         _populating = false;
     }
 
+    internal static bool ShouldSaveComputerUseSettings(bool loaded) => loaded;
+
     private async void OnSaveClick(object sender, RoutedEventArgs e)
+    {
+        await SaveAsync();
+    }
+
+    internal async Task<bool> SaveAsync()
     {
         if (ProviderBox.SelectedItem is not string provider
             || ModelBox.SelectedItem is not ModelInfo model
             || EffortBox.SelectedItem is not string effort)
         {
-            return;
+            return false;
         }
 
         SaveButton.IsEnabled = false;
@@ -207,11 +328,30 @@ public partial class SettingsWindow : Window
         {
             Status($"Not applied: {error}", error: true);
             SaveButton.IsEnabled = true; // Let the user correct or cancel.
-            return;
+            return false;
         }
 
-        Log.Info($"Settings page applied model {provider}/{model.Id} effort={effort}");
+        if (ShouldSaveComputerUseSettings(_computerUseLoaded))
+        {
+            var computerUse = ReadComputerUseSettings();
+            var cuError = await _invoker.SetComputerUseSettingsAsync(computerUse);
+            if (cuError is not null)
+            {
+                Status($"Not applied: {cuError}", error: true);
+                SaveButton.IsEnabled = true; // Let the user correct or cancel.
+                return false;
+            }
+
+            ComputerUseSettingsSaved?.Invoke(computerUse);
+            Log.Info($"Settings page applied model {provider}/{model.Id} effort={effort}, computerUse={computerUse.Backend}/{computerUse.Scope}");
+        }
+        else
+        {
+            Log.Info($"Settings page applied model {provider}/{model.Id} effort={effort}, computerUse=unchanged");
+        }
+
         Close();
+        return true;
     }
 
     /// <summary>Cancel = close without applying. Selections only take

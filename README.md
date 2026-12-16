@@ -76,9 +76,7 @@ Text-only models have the switch disabled. If model support cannot be determined
 (including an unsaved automatic model choice), the switch stays off until an
 image-capable model is selected in Settings. The active session model is checked
 again before image attachments are sent.
-It can observe the
-captured window and use `desktop_act` to focus, click, type, press supported
-keys or shortcuts, and scroll. Safe action traces are written to
+On Windows, the default `cua-repl` backend (`@trycua/cua-driver`) observes and automates apps through a persistent TypeScript REPL (`cua_run_code`). On macOS—or on Windows when the legacy `host-dotnet` toggle is enabled—the agent uses `desktop_act` on the captured window to focus, click, type, press supported keys or shortcuts, and scroll. Safe action traces are written to
 `logs\host.log`; typed content is never logged. Agent mode requires pi
 authentication through `pi /login` or a provider API key.
 
@@ -92,6 +90,43 @@ effort options adapt to the selected model. The choice persists in
 `%LOCALAPPDATA%\pi-os\settings.json`; every new hotkey invocation uses it
 (a running task keeps its own model), both switches are logged to
 `logs\host.log`.
+
+### Computer use settings (Windows)
+
+The same tray **Settings…** window configures Windows computer use (persisted in
+`%LOCALAPPDATA%\pi-os\computer-use.json`; applies to each new invocation).
+The **default backend** is **`cua-repl`**, backed in-process by
+`@trycua/cua-driver` (`cua_get_api_reference`, `cua_run_code`, `cua_reset`) with
+initial hotkey screenshot capture enabled.
+
+| Setting | Default | Purpose |
+|---------|---------|---------|
+| **Use legacy pinned-window backend (host-dotnet)** | Off | Switches from `cua-repl` back to the legacy single-window C# host (`desktop_act`) and hides the CUA options below. |
+| **Scope** | `Windows root (all apps & desktop)` | `Windows root` lets the agent discover and automate apps across the desktop; `Pinned window only` confines `cua-repl` to the single window active at `Ctrl+Alt+Space`. |
+| **App consent** | `Allow normal apps (prompt on sensitive apps)` | Controls which apps `cua-repl` may access: **Allow normal apps** allows ordinary apps without prompting; **Ask per app (Prompt)** asks once per session for every app; **Allowlist only** permits only apps matching the allowlist below. |
+| **Use foreground system input by default** | On | Sends foreground input (`SendInput`) so Chromium, Electron, WinUI3, and canvas apps (such as browsers, VS Code, or Blender) work out of the box. Turn off to default to background-only delivery (foreground calls return `SYSTEM_INPUT_DENIED`). |
+| **Wait for user input gap before foreground input** | On | Waits for you to stop moving the mouse or typing before injecting foreground input (refuses with `USER_ACTIVE` if you stay active instead of fighting for focus). |
+
+Regardless of **App consent**, automating `pi-os` itself (`WindowsHarness.Host`)
+is **always blocked** (`POLICY_BLOCKED`), and sensitive/protected apps or
+windows (password managers, credential/security dialogs, terminals, Explorer's
+Run dialog) **always** require an explicit confirmation prompt (cached per
+session).
+
+#### Allowlist format
+
+When **App consent** is set to **Allowlist only**, enter comma- or
+newline-separated entries in the **Allowlist** field (duplicates are removed
+automatically). Each entry can be:
+
+- **Executable name** (case-insensitive): `notepad.exe`, `blender.exe`, `chrome.exe`
+- **Full executable path** (case-insensitive, `\` or `/`): `C:\Program Files\Blender Foundation\Blender 4.3\blender.exe`
+- **Display name** (exact, case-insensitive): `Notepad`, `Blender`
+- **UWP / Store app AUMID** (exact, case-sensitive; optional `shell:appsFolder\` prefix is stripped): `Microsoft.WindowsCalculator_8wekyb3d8bbwe!App` (discover AUMIDs in PowerShell via `Get-StartApps`)
+
+Non-listed normal apps are denied (`CONSENT_DENIED`). Sensitive/protected apps
+still require confirmation even if listed, and `WindowsHarness.Host` remains
+always blocked.
 
 ## Configuration
 
@@ -107,8 +142,9 @@ Other `PI_OS_*` variables are development and test controls documented in
 [`DEVELOPMENT.md`](DEVELOPMENT.md).
 
 Artifacts live under `%LOCALAPPDATA%\pi-os\`: `logs\host.log`,
-`captures\shot-*.png`, plus `settings.json` (model + reasoning effort chosen
-in the tray settings page).
+`captures\shot-*.png` (and `captures\cua-shot-*.png` when `PI_OS_CUA_SAVE_CAPTURES=1` is set for `cua-repl`),
+`settings.json` (model + reasoning effort), and `computer-use.json` (Windows
+computer-use backend settings).
 
 ## Reference files
 
@@ -135,8 +171,12 @@ in the tray settings page).
 - Displays Windows replies as selectable Markdown with headings, lists, code,
   quotes, and tables. The clipboard keeps the original Markdown. HTML stays
   literal, images show alt text only, and web links open only on user activation.
-- Blocks computer input in protected applications such as password managers
-  and elevated windows.
+- Uses `@trycua/cua-driver` (`cua-repl`) by default on Windows for UIA-tree,
+  WGC-screenshot, and multi-app automation, with an optional toggle for the
+  legacy pinned-window `host-dotnet` backend.
+- Protects sensitive targets: elevated windows and `pi-os` itself are always
+  blocked; protected apps (password managers, terminals, credential dialogs)
+  require confirmation in `cua-repl` and are blocked in the legacy backend.
 
 ## License
 

@@ -105,11 +105,12 @@ public partial class OverlayWindow : Window
 
     private OverlayWindow(Contracts.DesktopContextSnapshot snapshot)
     {
-        var target = snapshot.TargetWindow
-            ?? throw new InvalidOperationException("Snapshot has no target window.");
+        var target = snapshot.TargetWindow;
 
         InitializeComponent();
-        TargetLabel.Text = $"{target.ProcessName} — {target.Title}";
+        TargetLabel.Text = target is null
+            ? "Windows desktop"
+            : $"{target.ProcessName} — {target.Title}";
 
         var placement = ResolvePlacement(snapshot, target);
         _anchorBounds = placement.AnchorBounds;
@@ -162,9 +163,6 @@ public partial class OverlayWindow : Window
 
     public static OverlayWindow ShowFor(Contracts.DesktopContextSnapshot snapshot, bool? supportsImages)
     {
-        _ = snapshot.TargetWindow
-            ?? throw new InvalidOperationException("Snapshot has no target window.");
-
         var overlay = new OverlayWindow(snapshot);
         overlay.ScreenshotToggle.IsEnabled = supportsImages == true;
         overlay.ScreenshotToggle.IsChecked = supportsImages == true;
@@ -914,16 +912,23 @@ public partial class OverlayWindow : Window
     /// to rest over visible wallpaper on another monitor.
     /// </summary>
     internal static Placement ResolvePlacement(
-        Contracts.DesktopContextSnapshot snapshot, Contracts.WindowContext target)
+        Contracts.DesktopContextSnapshot snapshot, Contracts.WindowContext? target)
     {
-        if (DesktopBackgroundPolicy.IsActive(snapshot.ForegroundWindow, snapshot.WindowUnderCursor))
+        if (target is null || DesktopBackgroundPolicy.IsActive(snapshot.ForegroundWindow, snapshot.WindowUnderCursor))
         {
             var cursorMonitor = snapshot.Monitors.FirstOrDefault(m => PointIsInside(m.Bounds, snapshot.Cursor))
                 ?? snapshot.Monitors.FirstOrDefault();
             if (cursorMonitor is not null)
             {
-                var dpi = cursorMonitor.Dpi ?? snapshot.WindowUnderCursor?.Dpi ?? target.Dpi ?? 96;
+                var dpi = cursorMonitor.Dpi ?? snapshot.WindowUnderCursor?.Dpi ?? target?.Dpi ?? 96;
                 return new Placement(cursorMonitor.Bounds, cursorMonitor.WorkArea, dpi / 96.0);
+            }
+
+            if (target is null)
+            {
+                var fallbackBounds = new PhysRect { X = 0, Y = 0, Width = 1920, Height = 1080 };
+                var dpi = snapshot.WindowUnderCursor?.Dpi ?? 96;
+                return new Placement(fallbackBounds, fallbackBounds, dpi / 96.0);
             }
         }
 

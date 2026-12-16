@@ -7,6 +7,9 @@ import { createAssistantMessageEventStream, type AssistantMessage } from "@earen
 import { resolve, join } from "node:path";
 import { loadAgentResources, registerResourceProviders } from "../src/agent/resources.js";
 import { HarnessServer } from "../src/server.js";
+import { AgentModelSettings } from "../src/agent/modelSettings.js";
+import { ComputerUseSettings } from "../src/agent/computerUseSettings.js";
+import { AgentResourceSettings } from "../src/agent/resourceSettings.js";
 import { loadConfig } from "../src/config.js";
 import type { HostClient, DesktopContextSnapshot } from "../src/hostClient.js";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -38,8 +41,22 @@ async function fixture(timeout = 0, startup?: Promise<void>, pinned: DesktopCont
     getSnapshot: async (id: string) => { assert.equal(id, "ctx-pinned"); return unavailable ? { ok: false, error: { code: "unknown_context", message: "revoked" } } : { ok: true, result: pinned }; },
     getToolNames: async () => control ? ["window.focus", "input.click", "input.typeText", "input.pressKey", "input.keyChord", "input.scroll"] : [],
   } as unknown as HostClient;
+  // Keep pinned-window revocation semantics active in this fixture (Windows-root survival is tested separately).
+  const computerUseSettings = {
+    get: () => ({
+      backend: "host" as const,
+      scope: "pinned-window" as const,
+      consentMode: "allow" as const,
+      allowlist: [],
+      allowSystemInput: true,
+      inputGapEnabled: true,
+    }),
+  } as unknown as ComputerUseSettings;
   const server = new HarnessServer({ ...loadConfig({}), port: 0, hostToken: "fixture-token", agentEnabled: true, invokeTimeoutMs: timeout, capturesDir: resolve("../shared/fixtures/captures") }, {
     hostClient: host, now: () => now,
+    modelSettings: new AgentModelSettings(resolve("test/fixtures/missing-model-settings.json"), () => {}),
+    computerUseSettings,
+    resourceSettings: new AgentResourceSettings(resolve("test/fixtures/missing-resources.json")),
     createSession: async options => {
       if (startup) await startup;
       const session = new FixtureSession(); transports.push(session);
@@ -154,6 +171,9 @@ test("first-prompt provider failure preserves idle thread for follow-up; startup
   } as unknown as HostClient;
   const server = new HarnessServer({ ...loadConfig({}), port: 0, hostToken: "fixture-token", agentEnabled: true, invokeTimeoutMs: 0, capturesDir: resolve("../shared/fixtures/captures") }, {
     hostClient: host,
+    modelSettings: new AgentModelSettings(resolve("test/fixtures/missing-model-settings.json"), () => {}),
+    computerUseSettings: new ComputerUseSettings(resolve("test/fixtures/missing-computer-use.json"), () => {}),
+    resourceSettings: new AgentResourceSettings(resolve("test/fixtures/missing-resources.json")),
     createSession: async options => {
       if (mode === "throw-startup") throw new Error("startup failure");
       const session = new FixtureSession();

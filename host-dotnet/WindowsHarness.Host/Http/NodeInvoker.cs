@@ -28,6 +28,18 @@ public sealed record ModelCatalog(IReadOnlyList<ModelInfo> Models, ModelSelectio
 /// <summary>A catalog response or a failure with its retry classification.</summary>
 public sealed record ModelCatalogResult(ModelCatalog? Catalog, string? Error = null, bool CanRetry = false);
 
+/// <summary>Computer-use prototype settings (GET/POST /settings/computer-use).</summary>
+public sealed record ComputerUseSettingsData(
+    string Backend,
+    string Scope,
+    string ConsentMode,
+    IReadOnlyList<string> Allowlist,
+    bool AllowSystemInput,
+    bool InputGapEnabled);
+
+/// <summary>Envelope returned by GET/POST /settings/computer-use.</summary>
+public sealed record ComputerUseSettingsEnvelope(ComputerUseSettingsData Current);
+
 /// <summary>
 /// Sends hotkey invocations to the local TypeScript agent harness
 /// (protocol.md: POST /invoke on the node service), then polls the
@@ -212,6 +224,95 @@ public sealed class NodeInvoker
         catch (Exception ex)
         {
             Log.Error($"Model switch failed to reach harness: {ex.Message}");
+            return ex.Message;
+        }
+    }
+
+    /// <summary>Fetches computer-use prototype settings for the settings page.
+    /// Returns null on transport/protocol failure (reason is logged).</summary>
+    public async Task<ComputerUseSettingsData?> GetComputerUseSettingsAsync(CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/settings/computer-use");
+        AddToken(request);
+        try
+        {
+            using var response = await _client.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                Log.Warn($"Computer-use settings request rejected: HTTP {(int)response.StatusCode}");
+                return null;
+            }
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var envelope = await JsonSerializer.DeserializeAsync<ComputerUseSettingsEnvelope>(
+                stream, ContractsJson.Options, cancellationToken);
+            if (envelope?.Current is null)
+            {
+                Log.Warn("Agent harness returned invalid computer-use settings.");
+                return null;
+            }
+            return envelope.Current;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Warn("Computer-use settings request timed out.");
+            return null;
+        }
+        catch (JsonException ex)
+        {
+            Log.Warn($"Invalid computer-use settings response: {ex.Message}");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Failed to fetch computer-use settings from {_client.BaseAddress}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Applies computer-use prototype settings. Returns null on
+    /// success or a user-presentable failure reason.</summary>
+    public async Task<string?> SetComputerUseSettingsAsync(
+        ComputerUseSettingsData settings, CancellationToken cancellationToken = default)
+    {
+        var payload = new
+        {
+            backend = settings.Backend,
+            scope = settings.Scope,
+            consentMode = settings.ConsentMode,
+            allowlist = settings.Allowlist ?? [],
+            allowSystemInput = settings.AllowSystemInput,
+            inputGapEnabled = settings.InputGapEnabled,
+        };
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/settings/computer-use")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, ContractsJson.Options),
+                Encoding.UTF8, "application/json"),
+        };
+        AddToken(request);
+        try
+        {
+            using var response = await _client.SendAsync(request, cancellationToken);
+            if (response.IsSuccessStatusCode)
+            {
+                Log.Info($"Computer-use settings accepted by harness: backend={settings.Backend} scope={settings.Scope} consent={settings.ConsentMode}");
+                return null;
+            }
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            var reason = ExtractErrorMessage(body) ?? $"HTTP {(int)response.StatusCode}";
+            Log.Warn($"Computer-use settings rejected: {reason}");
+            return reason;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Computer-use settings failed to reach harness: {ex.Message}");
             return ex.Message;
         }
     }

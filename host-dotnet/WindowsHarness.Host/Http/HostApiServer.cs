@@ -1,9 +1,12 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Windows.Win32;
+using Windows.Win32.UI.Input.KeyboardAndMouse;
 using WindowsHarness.Host.Automation;
 using WindowsHarness.Host.Context;
 using WindowsHarness.Host.Diagnostics;
@@ -22,12 +25,14 @@ public sealed class HostApiServer
     private static readonly System.Diagnostics.Stopwatch StartedAt = System.Diagnostics.Stopwatch.StartNew();
     private static readonly HashSet<string> KnownTools =
     [
-        "desktop.getContext", "desktop.refreshContext", "desktop.captureWindow",
+        "desktop.getContext", "desktop.refreshContext", "desktop.captureWindow", "desktop.getIdleMs",
+        "desktop.getForegroundWindow",
         "window.focus", "input.click", "input.typeText", "input.pressKey", "input.keyChord", "input.scroll",
     ];
 
     private readonly ContextStore _store;
     private readonly CapturePipeline _pipeline;
+    private readonly WindowInfoService _windows;
     private readonly ComputerUseService _computerUse;
     private readonly string _token;
     private readonly bool _insecureDev;
@@ -38,7 +43,8 @@ public sealed class HostApiServer
         _pipeline = pipeline;
         _token = token;
         _insecureDev = Environment.GetEnvironmentVariable("PI_OS_INSECURE_DEV") == "1";
-        _computerUse = new ComputerUseService(store, new WindowInfoService());
+        _windows = new WindowInfoService();
+        _computerUse = new ComputerUseService(store, _windows);
     }
 
     /// <summary>Blocks the calling thread; run on a background task.</summary>
@@ -81,6 +87,8 @@ public sealed class HostApiServer
                 Descriptor("desktop.getContext", "Returns the pinned snapshot for a contextId.", ["contextId"]),
                 Descriptor("desktop.refreshContext", "Re-captures window/UIA metadata for the pinned target window.", ["contextId"]),
                 Descriptor("desktop.captureWindow", "Captures a fresh screenshot of the pinned target window.", ["contextId"]),
+                Descriptor("desktop.getIdleMs", "Returns milliseconds since the last user keyboard or mouse input.", []),
+                Descriptor("desktop.getForegroundWindow", "Returns metadata for the currently focused foreground window, if any.", []),
                 Descriptor("window.focus", "Focuses the pinned target window.", ["contextId"]),
                 Descriptor("input.click", "Left-clicks screenshot-relative coordinates in the pinned target.", ["contextId", "x", "y"], ["x", "y"]),
                 Descriptor("input.typeText", "Types Unicode text into the pinned target.", ["contextId", "text"]),
@@ -113,6 +121,16 @@ public sealed class HostApiServer
                 if (!KnownTools.Contains(toolName))
                 {
                     return OkOrFailEnvelope("not_found", $"Unknown tool '{toolName}'.");
+                }
+
+                if (toolName == "desktop.getIdleMs")
+                {
+                    return GetIdleMsResult();
+                }
+
+                if (toolName == "desktop.getForegroundWindow")
+                {
+                    return GetForegroundWindowResult();
                 }
 
                 var (contextId, args) = ParseArgs(arguments);
@@ -180,6 +198,39 @@ public sealed class HostApiServer
 
         Log.Info($"Host tool API listening on http://127.0.0.1:{Port()}");
         app.Run();
+    }
+
+    private static IResult GetIdleMsResult()
+    {
+        var info = new LASTINPUTINFO
+        {
+            cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>(),
+        };
+        if (!PInvoke.GetLastInputInfo(ref info))
+        {
+            return OkOrFailEnvelope("internal_error", "GetLastInputInfo failed.");
+        }
+
+        var idleMs = unchecked((uint)Environment.TickCount - info.dwTime);
+        return OkEnvelope(new { idleMs });
+    }
+
+    private IResult GetForegroundWindowResult()
+    {
+        var fg = _windows.CaptureForeground();
+        return OkEnvelope(new
+        {
+            foregroundWindow = fg is null
+                ? null
+                : new
+                {
+                    hwnd = fg.Hwnd,
+                    processId = fg.ProcessId,
+                    processName = fg.ProcessName,
+                    title = fg.Title,
+                    className = fg.ClassName,
+                },
+        });
     }
 
     private static int Port()

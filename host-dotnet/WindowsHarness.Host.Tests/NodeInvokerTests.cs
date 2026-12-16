@@ -217,4 +217,95 @@ public sealed class NodeInvokerTests
         Assert.True(status.IsTerminal);
         Assert.Equal(expected, status.FollowupAvailable);
     }
+
+    [Fact]
+    public async Task GetComputerUseSettingsRoundTripsCamelCaseAndAuthenticates()
+    {
+        using var handler = new FixtureHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("/settings/computer-use", request.RequestUri!.AbsolutePath);
+            Assert.Equal("fixture-token", request.Headers.GetValues("X-Harness-Token").Single());
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"current\":{\"backend\":\"cua-repl\",\"scope\":\"pinned-window\",\"consentMode\":\"allowlist\",\"allowlist\":[\"calc.exe\",\"notepad.exe\"],\"allowSystemInput\":true,\"inputGapEnabled\":false}}",
+                    Encoding.UTF8, "application/json"),
+            });
+        });
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        var settings = await new NodeInvoker("fixture-token", client).GetComputerUseSettingsAsync();
+        Assert.NotNull(settings);
+        Assert.Equal("cua-repl", settings.Backend);
+        Assert.Equal("pinned-window", settings.Scope);
+        Assert.Equal("allowlist", settings.ConsentMode);
+        Assert.Equal(new[] { "calc.exe", "notepad.exe" }, settings.Allowlist);
+        Assert.True(settings.AllowSystemInput);
+        Assert.False(settings.InputGapEnabled);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, "{}")]
+    [InlineData(HttpStatusCode.InternalServerError, "{}")]
+    [InlineData(HttpStatusCode.OK, "not json")]
+    [InlineData(HttpStatusCode.OK, "{\"current\":null}")]
+    public async Task GetComputerUseSettingsReturnsNullOnFailure(HttpStatusCode status, string body)
+    {
+        using var handler = new FixtureHandler(_ => Task.FromResult(new HttpResponseMessage(status)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        }));
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        Assert.Null(await new NodeInvoker("fixture-token", client).GetComputerUseSettingsAsync());
+    }
+
+    [Fact]
+    public async Task SetComputerUseSettingsSerializesCamelCaseAndAuthenticates()
+    {
+        using var handler = new FixtureHandler(async request =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/settings/computer-use", request.RequestUri!.AbsolutePath);
+            Assert.Equal("fixture-token", request.Headers.GetValues("X-Harness-Token").Single());
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var root = body.RootElement;
+            Assert.Equal("cua-repl", root.GetProperty("backend").GetString());
+            Assert.Equal("root", root.GetProperty("scope").GetString());
+            Assert.Equal("allowlist", root.GetProperty("consentMode").GetString());
+            Assert.Equal(
+                new[] { "calc.exe", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App" },
+                root.GetProperty("allowlist").EnumerateArray().Select(e => e.GetString()).ToArray());
+            Assert.True(root.GetProperty("allowSystemInput").GetBoolean());
+            Assert.False(root.GetProperty("inputGapEnabled").GetBoolean());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"current\":{}}", Encoding.UTF8, "application/json"),
+            };
+        });
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        var invoker = new NodeInvoker("fixture-token", client);
+        var payload = new ComputerUseSettingsData(
+            Backend: "cua-repl",
+            Scope: "root",
+            ConsentMode: "allowlist",
+            Allowlist: ["calc.exe", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"],
+            AllowSystemInput: true,
+            InputGapEnabled: false);
+        Assert.Null(await invoker.SetComputerUseSettingsAsync(payload));
+    }
+
+    [Theory]
+    [InlineData("{\"error\":{\"code\":\"invalid_arguments\",\"message\":\"Unsupported backend.\"}}", "Unsupported backend.")]
+    [InlineData("not json", "HTTP 400")]
+    public async Task SetComputerUseSettingsSurfacesErrorOnBadRequest(string responseBody, string expectedError)
+    {
+        using var handler = new FixtureHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent(responseBody, Encoding.UTF8, "application/json"),
+        }));
+        using var client = new HttpClient(handler) { BaseAddress = new Uri("http://fixture.invalid") };
+        var invoker = new NodeInvoker("fixture-token", client);
+        var payload = new ComputerUseSettingsData("invalid", "root", "prompt", [], false, true);
+        Assert.Equal(expectedError, await invoker.SetComputerUseSettingsAsync(payload));
+    }
 }

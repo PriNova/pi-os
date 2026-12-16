@@ -5,7 +5,7 @@ process.env.PI_OFFLINE = "1";
 process.env.PI_OS_AGENT = "0";
 
 const originalFetch = globalThis.fetch;
-const testRoutes = /^(?:\/health|\/tools(?:\/[^?]*)?|\/invoke|\/invocations\/[^?]*|\/models|\/settings\/(?:model|resources))$/;
+const testRoutes = /^(?:\/health|\/tools(?:\/[^?]*)?|\/invoke|\/invocations\/[^?]*|\/models|\/settings\/(?:model|resources|computer-use))$/;
 globalThis.fetch = async (input, init) => {
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
   const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";

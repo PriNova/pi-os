@@ -49,7 +49,54 @@
 
         <TextBlock Text="Reasoning effort" Foreground="#FF9E9E9E" FontSize="11" Margin="0,0,0,4"/>
         <ComboBox x:Name="EffortBox" Width="180" HorizontalAlignment="Left" Padding="6"
-                  Margin="0,0,0,8"/>
+                  Margin="0,0,0,12"/>
+
+        <Border BorderBrush="#FF333338" BorderThickness="0,1,0,0" Padding="0,10,0,0" Margin="0,0,0,8">
+            <StackPanel>
+                <TextBlock Text="Computer use" Foreground="#FFD0D0D0" FontSize="11.5"
+                           FontWeight="SemiBold" Margin="0,0,0,6"/>
+
+                <CheckBox x:Name="LegacyHostBackendCheck"
+                          Content="Use legacy pinned-window backend (host-dotnet)"
+                          Foreground="#FFD8D8D8" FontSize="11.5" Margin="0,0,0,8"
+                          Checked="OnBackendChanged" Unchecked="OnBackendChanged"/>
+
+                <StackPanel x:Name="CuaOptionsPanel" Visibility="Visible" Margin="0,0,0,4">
+                    <TextBlock Text="Scope" Foreground="#FF9E9E9E" FontSize="11" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="ScopeBox" Padding="6" Margin="0,0,0,4"
+                              SelectedValuePath="Tag" SelectionChanged="OnScopeChanged">
+                        <ComboBoxItem Content="Windows root (all apps &amp; desktop)" Tag="root"/>
+                        <ComboBoxItem Content="Pinned window only" Tag="pinned-window"/>
+                    </ComboBox>
+                    <TextBlock x:Name="ScopeHintText" Foreground="#FF8A8A8A" FontSize="10.5"
+                               TextWrapping="Wrap" Margin="1,0,0,8"/>
+
+                    <TextBlock Text="App consent" Foreground="#FF9E9E9E" FontSize="11" Margin="0,0,0,4"/>
+                    <ComboBox x:Name="ConsentBox" Padding="6" Margin="0,0,0,8"
+                              SelectedValuePath="Tag" SelectionChanged="OnConsentChanged">
+                        <ComboBoxItem Content="Allow normal apps (prompt on sensitive apps)" Tag="allow"/>
+                        <ComboBoxItem Content="Ask per app (Prompt)" Tag="prompt"/>
+                        <ComboBoxItem Content="Allowlist only (prompt on sensitive apps)" Tag="allowlist"/>
+                    </ComboBox>
+
+                    <StackPanel x:Name="AllowlistPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                        <TextBlock Text="Allowlist (comma-separated app names or AUMIDs)"
+                                   Foreground="#FF9E9E9E" FontSize="11" Margin="0,0,0,4"/>
+                        <TextBox x:Name="AllowlistBox" Padding="5,4" FontSize="11.5"
+                                 Background="#FF2A2A30" Foreground="#FFE8E8E8"
+                                 CaretBrush="#FFE8E8E8" BorderBrush="#FF44444C"
+                                 ToolTip="Comma-separated executable names or AUMIDs, e.g. calc.exe, notepad.exe"/>
+                    </StackPanel>
+
+                    <CheckBox x:Name="AllowSystemInputCheck"
+                              Content="Use foreground system input by default"
+                              Foreground="#FFD8D8D8" FontSize="11.5" Margin="0,2,0,4"/>
+                    <CheckBox x:Name="InputGapCheck"
+                              Content="Wait for user input gap before foreground input"
+                              Foreground="#FFD8D8D8" FontSize="11.5" Margin="0,2,0,4"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
 
         <TextBlock Foreground="#FF707070" FontSize="10.5" Margin="1,0,0,12"
                    Text="Applies from the next hotkey invocation onward; a running task keeps its model."/>

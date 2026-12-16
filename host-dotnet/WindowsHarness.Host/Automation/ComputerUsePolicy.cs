@@ -7,7 +7,7 @@ public static class ComputerUsePolicy
 {
     private static readonly HashSet<string> BlockedProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
-        "WindowsHarness.Host", "pi", "pi-android", "ChatGPT", "Codex",
+        "pi-os", "WindowsHarness.Host", "pi", "pi-android", "ChatGPT", "Codex",
         "WindowsTerminal", "wt", "cmd", "powershell", "pwsh", "conhost", "mintty", "bash", "wsl",
         "1Password", "Bitwarden", "KeePass", "KeePassXC",
         "SecHealthUI", "SecurityHealthSystray", "MsMpEng", "NisSrv",

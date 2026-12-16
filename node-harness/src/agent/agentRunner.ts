@@ -8,8 +8,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { HostClient, DesktopContextSnapshot, ScreenshotRef } from "../hostClient.js";
 import { createComputerUseExtension } from "./computerUseExtension.js";
+import type { ComputerUseConfig } from "./computerUseSettings.js";
 import { BrowserSession } from "../browser/session.js";
 import { BROWSER_TOOLS } from "../browser/tools.js";
+import { CUA_REPL_TOOLS, createCuaReplExtension } from "../cua/cuaReplExtension.js";
+import { createCuaDriverBackend } from "../cua/cuaDriverBackend.js";
+import { createCuaHostDispatcher } from "../cua/facade.js";
+import type { CuaForegroundWindowInfo, CuaRpcDispatcher } from "../cua/types.js";
 import { LiveAgentSession, abortError, type AgentRunResult } from "./liveSession.js";
 export { LiveAgentSession, abortError, assistantMessageText, type AgentRunResult } from "./liveSession.js";
 import { loadScreenshotImage } from "./screenshotImage.js";
@@ -44,6 +49,10 @@ export interface AgentRunOptions {
   resourceSelection?: ResourceSelection;
   /** Stored settings selection; undefined/invalid falls back to pi's default. */
   modelSelection?: ModelSelectionOption | null;
+  /** Stored Computer Use backend & settings (cua-repl default on Windows vs legacy host pinned-window). */
+  computerUseConfig?: ComputerUseConfig;
+  /** Optional CUA dispatcher factory override for offline tests. */
+  cuaDispatcherFactory?: () => CuaRpcDispatcher;
   /** Abort signal; when fired the pi session is aborted and runAgent throws AbortError. */
   signal?: AbortSignal;
   /** Called on every agent tool execution start (for live invocation status). */
@@ -129,12 +138,59 @@ export async function createLiveSession(options: AgentRunOptions): Promise<LiveA
 
   if (signal?.aborted) throw abortError(signal);
   const isolated = effectiveResourceMode(process.platform, readOnly, options.resourceSelection) === "isolated";
-  const extension = createComputerUseExtension(contextId, hostClient, capturesDir, readOnly, process.platform, options.includeScreenshot === false ? undefined : snapshot.screenshot?.imageId, browser);
-  const loader = await loadAgentResources(extension, process.cwd(), getAgentDir(), isolated);
+  const useCuaRepl = process.platform === "win32" && !readOnly && options.computerUseConfig?.backend === "cua-repl";
+  const hostExtension = useCuaRepl
+    ? undefined
+    : createComputerUseExtension(contextId, hostClient, capturesDir, readOnly, process.platform, options.includeScreenshot === false ? undefined : snapshot.screenshot?.imageId, browser);
+  const cuaExtension = useCuaRepl
+    ? createCuaReplExtension({
+        dispatcher: options.cuaDispatcherFactory?.() ?? createCuaHostDispatcher({
+          backend: createCuaDriverBackend(capturesDir, log),
+          config: {
+            scope: options.computerUseConfig!.scope,
+            consentMode: options.computerUseConfig!.consentMode,
+            allowlist: options.computerUseConfig!.allowlist,
+            allowSystemInput: options.computerUseConfig!.allowSystemInput,
+            inputGapEnabled: options.computerUseConfig!.inputGapEnabled,
+            pinnedTarget: options.computerUseConfig!.scope === "pinned-window" && snapshot.targetWindow
+              ? {
+                  hwnd: snapshot.targetWindow.hwnd,
+                  processId: snapshot.targetWindow.processId,
+                  processName: snapshot.targetWindow.processName,
+                  title: snapshot.targetWindow.title,
+                }
+              : undefined,
+            capturesDir,
+          },
+          getIdleMs: async (idleSignal) => {
+            const outcome = await hostClient.invokeTool<{ idleMs: number }>("desktop.getIdleMs", {}, idleSignal);
+            return outcome.ok && typeof outcome.result?.idleMs === "number" && Number.isFinite(outcome.result.idleMs)
+              ? outcome.result.idleMs
+              : Number.POSITIVE_INFINITY;
+          },
+          getForegroundWindow: async (fgSignal) => {
+            const outcome = await hostClient.invokeTool<{ foregroundWindow?: CuaForegroundWindowInfo | null }>(
+              "desktop.getForegroundWindow",
+              {},
+              fgSignal,
+            );
+            return outcome.ok ? (outcome.result?.foregroundWindow ?? null) : null;
+          },
+          log,
+        }),
+        log,
+      })
+    : undefined;
+  const activeExtension = cuaExtension ?? hostExtension!;
+  const loader = await loadAgentResources(activeExtension, process.cwd(), getAgentDir(), isolated);
 
   const modelRuntime = await ModelRuntime.create();
   const disposeProviderBootstrap = !isolated ? await registerResourceProviders(loader, modelRuntime) : undefined;
-  if (signal?.aborted) { disposeProviderBootstrap?.(); throw abortError(signal); }
+  if (signal?.aborted) {
+    disposeProviderBootstrap?.();
+    await cuaExtension?.dispose();
+    throw abortError(signal);
+  }
 
   // Settings-page selection (if any) -> concrete model for THIS invocation.
   const resolved = resolveModel(modelRuntime, options.modelSelection);
@@ -147,7 +203,9 @@ export async function createLiveSession(options: AgentRunOptions): Promise<LiveA
     resourceLoader: loader,
     sessionManager: SessionManager.inMemory(),
     ...(isolated ? {
-      tools: readOnly ? READ_ONLY_TOOLS : [...READ_ONLY_TOOLS, ...(browser ? BROWSER_TOOLS : ["desktop_act"])],
+      tools: useCuaRepl
+        ? [...CUA_REPL_TOOLS]
+        : readOnly ? READ_ONLY_TOOLS : [...READ_ONLY_TOOLS, ...(browser ? BROWSER_TOOLS : ["desktop_act"])],
     } : {}),
     ...(process.platform === "darwin" || isolated ? {
       settingsManager: SettingsManager.create(process.cwd(), getAgentDir(), { projectTrusted: false }),
@@ -163,30 +221,49 @@ export async function createLiveSession(options: AgentRunOptions): Promise<LiveA
 
   let created: Awaited<ReturnType<typeof createAgentSession>>;
   try { created = await createAgentSession(sessionOptions); }
-  catch (error) { disposeProviderBootstrap?.(); throw error; }
+  catch (error) {
+    disposeProviderBootstrap?.();
+    await cuaExtension?.dispose();
+    throw error;
+  }
   const { session } = created;
-  extension.setImageSupport(session.model?.input.includes("image") === true);
+  activeExtension.setImageSupport(session.model?.input.includes("image") === true);
   log(
     `[agent] model=${session.model ? `${session.model.provider}/${session.model.id}` : "default"}` +
-    ` effort=${session.thinkingLevel}`,
+    ` effort=${session.thinkingLevel}` +
+    (useCuaRepl ? ` backend=cua-repl scope=${options.computerUseConfig!.scope}` : ""),
   );
 
   let first = true;
   return new LiveAgentSession(session, lifetime, { log, onToolCall, onActivity }, async () => {
-    try { await browser?.dispose(); } finally { disposeProviderBootstrap?.(); }
+    try { await browser?.dispose(); }
+    finally {
+      try { await cuaExtension?.dispose(); }
+      finally { disposeProviderBootstrap?.(); }
+    }
   }, () => {
-    extension.setImageSupport(session.model?.input.includes("image") === true);
-    if (!first) { extension.invalidateScreenshot(); browser?.invalidateReferences(); }
+    activeExtension.setImageSupport(session.model?.input.includes("image") === true);
+    if (!first) { hostExtension?.invalidateScreenshot(); browser?.invalidateReferences(); }
     first = false;
   }, () => session.model?.input.includes("image") === true);
 }
 
 export async function promptFirst(live: LiveAgentSession, options: AgentRunOptions): Promise<AgentRunResult> {
   const { snapshot, prompt, capturesDir, signal } = options;
-  const isolated = effectiveResourceMode(process.platform, options.readOnly ?? process.platform === "darwin", options.resourceSelection) === "isolated";
+  const readOnly = options.readOnly ?? process.platform === "darwin";
+  const isolated = effectiveResourceMode(process.platform, readOnly, options.resourceSelection) === "isolated";
+  const useCuaRepl = process.platform === "win32" && !readOnly && options.computerUseConfig?.backend === "cua-repl";
+  const contextHeading = useCuaRepl
+    ? options.computerUseConfig?.scope === "root"
+      ? "## Starting desktop context (advisory — CUA REPL operates on the Windows desktop root across apps)"
+      : "## Desktop context (pinned window — CUA REPL is restricted to this window)"
+    : "## Desktop context (target identity pinned before the prompt appeared)";
   const userMessage = [
-    "## Desktop context (target identity pinned before the prompt appeared)",
+    contextHeading,
     summarizeSnapshot(snapshot),
+    ...(useCuaRepl && options.computerUseConfig?.scope === "root" && !snapshot.targetWindow
+      ? ["No active window was pinned at hotkey time; start from the Windows desktop root using `cua`."]
+      : []),
     ...(!live.supportsImages
       ? ["The active model does not support image input. Screenshot attachments are disabled; use text context instead."]
       : options.includeScreenshot === false ? ["The user disabled the initial screenshot attachment. No image is attached; screenshot tools remain available if needed."] : []),

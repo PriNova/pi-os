@@ -85,6 +85,8 @@ public partial class App : Application
         }
     }
 
+    internal static bool ShouldCaptureInitialScreenshot(ComputerUseSettingsData? settings) => true;
+
     private async Task OnHotkeyAsync()
     {
         if (_capturing || _invocationActive || _pipeline is null)
@@ -96,7 +98,14 @@ public partial class App : Application
         _capturing = true;
         try
         {
-            var snapshot = await _pipeline.CaptureAsync();
+            var captureTask = _pipeline.CaptureAsync(includeUia: true, includeScreenshot: true);
+            var modelsTask = _nodeInvoker is null
+                ? Task.FromResult<ModelCatalog?>(null)
+                : _nodeInvoker.GetModelsAsync();
+
+            await Task.WhenAll(captureTask, modelsTask);
+
+            var snapshot = captureTask.Result;
             if (snapshot is null)
             {
                 return;
@@ -104,7 +113,7 @@ public partial class App : Application
 
             // Show the overlay only AFTER the snapshot is pinned.
             Log.Info("Showing prompt overlay");
-            var catalog = _nodeInvoker is null ? null : await _nodeInvoker.GetModelsAsync();
+            var catalog = modelsTask.Result;
             var selectedModel = catalog?.Models.FirstOrDefault(model =>
                 model.Provider == catalog.Current?.Provider && model.Id == catalog.Current?.ModelId);
             var overlay = OverlayWindow.ShowFor(snapshot, selectedModel?.SupportsImages);

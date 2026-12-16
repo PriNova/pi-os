@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { HarnessServer } from "../src/server.js";
+import { AgentModelSettings } from "../src/agent/modelSettings.js";
+import { ComputerUseSettings } from "../src/agent/computerUseSettings.js";
+import { AgentResourceSettings } from "../src/agent/resourceSettings.js";
 import { loadConfig } from "../src/config.js";
 import type { HostClient } from "../src/hostClient.js";
 
@@ -18,6 +22,9 @@ test("production logs omit provider error text, prompt, capture path and image c
       } as unknown as HostClient;
       const server = new HarnessServer({ ...loadConfig({}), port: 0, hostToken: "fixture-token", agentEnabled: false }, {
         hostClient: host,
+        modelSettings: new AgentModelSettings(resolve("test/fixtures/missing-model-settings.json"), () => {}),
+        computerUseSettings: new ComputerUseSettings(resolve("test/fixtures/missing-computer-use.json"), () => {}),
+        resourceSettings: new AgentResourceSettings(resolve("test/fixtures/missing-resources.json")),
         ...(failed ? { onInvocation: async () => { throw new Error(privateText); } } : {}),
       });
       const base = `http://127.0.0.1:${await server.listen()}`;

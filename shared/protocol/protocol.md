@@ -181,6 +181,10 @@ never retried by the host.
 | `input.keyChord` | `key:string`, `modifiers:string[]` | `{action:"keyChord",key}` | Press key with Ctrl/Alt/Shift |
 | `input.scroll` | `deltaX?:number`, `deltaY?:number`, `x?:number`, `y?:number` | `{action:"scroll",deltaX,deltaY,x,y,wheelDeltaX,wheelDeltaY}` | Wheel scroll in normalized notches; optional screenshot-relative point |
 
+On Windows, the host also exposes one read-only utility route that takes `{}`
+(no `contextId` required): `desktop.getIdleMs` returns `{idleMs:number}` from
+`GetLastInputInfo`, used by the optional Windows CUA REPL `InputGapGate`.
+
 Tool coordinates are pixels in the latest target-window screenshot, not global
 screen coordinates. Windows currently captures physical pixels and computes
 `screenX = bounds.x + x`, `screenY = bounds.y + y`. Mac wire bounds/cursor/monitors
@@ -452,6 +456,56 @@ and coding tools; arbitrary trusted code can bypass native window restrictions. 
 must show this distinction and obtain explicit confirmation, not imply sandboxing.
 Project extensions/context are not trusted on Mac. Factory providers are registered
 before model choice; catalog-only loading does not invoke a model or session-start hooks.
+
+### Computer use settings (Windows)
+
+`GET /settings/computer-use` returns `{"current": ComputerUseConfig}`:
+
+```json
+{
+  "current": {
+    "backend": "cua-repl",
+    "scope": "root",
+    "consentMode": "allow",
+    "allowlist": [],
+    "allowSystemInput": true,
+    "inputGapEnabled": true
+  }
+}
+```
+
+`POST /settings/computer-use` validates and persists a `ComputerUseConfig` to
+`%LOCALAPPDATA%\pi-os\computer-use.json` and returns `200 {"current": ...}`
+(or `400 {"error":{"code":"invalid_arguments"}}`):
+
+- `backend`: `"cua-repl"` (default inline `pi` TypeScript REPL extension backed
+  by `@trycua/cua-driver`, registering `cua_get_api_reference`, `cua_run_code`,
+  and `cua_reset`) or `"host"` (legacy pinned-window C# host toggle).
+- `scope`: `"root"` (default full Windows desktop across apps; initial hotkey
+  snapshot and screenshot are captured and passed as advisory starting context,
+  and follow-up turns survive if the starting window closes) or
+  `"pinned-window"` (confines `cua-repl` to the hotkey-pinned HWND).
+- `consentMode`: `"allow"` (default — normal apps allowed without prompting),
+  `"prompt"` (ask per app), or `"allowlist"` (`allowlist`: string[]). In all
+  modes, `pi-os` itself (`WindowsHarness.Host`) is always blocked
+  (`POLICY_BLOCKED`), and sensitive/protected apps or windows (password
+  managers, credential/security dialogs, terminals, Explorer's Run dialog)
+  always trigger an interactive confirmation prompt.
+- `allowSystemInput`: when `true` (default), foreground system input is enabled
+  and used by default for `cua-repl` window actions; when `false`, actions
+  default to background delivery and foreground-only calls return
+  `SYSTEM_INPUT_DENIED`.
+- `inputGapEnabled`: when `true` (default), foreground/system input waits for
+  user idle via `desktop.getIdleMs` and returns `USER_ACTIVE` if the user stays
+  active.
+
+The C# host also exposes read-only `desktop.getForegroundWindow` (no
+`contextId` required) returning `{ "foregroundWindow": { hwnd, processId, processName, title, className } | null }` so desktop-root keyboard actions in
+`cua-repl` enforce the same self-blocking and sensitive-window confirmation
+policy.
+
+Settings apply to each new invocation; active threads retain their initial
+`ComputerUseConfig`.
 
 ## Invocation flow (happy path)
 

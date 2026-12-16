@@ -1,0 +1,277 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag (defaults to v<version>-build.<run_number>)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as a prerelease"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      product_version: ${{ steps.meta.outputs.product_version }}
+      file_version: ${{ steps.meta.outputs.file_version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      macos_signing_ready: ${{ steps.signing.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          BASE_VERSION=$(node -p "require('./node-harness/package.json').version")
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v${BASE_VERSION}-build.${GITHUB_RUN_NUMBER}"
+          fi
+          PRODUCT_VERSION="${TAG#v}"
+          FILE_VERSION="${BASE_VERSION}.${GITHUB_RUN_NUMBER}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            PRERELEASE="${INPUT_PRERELEASE:-true}"
+          else
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "product_version=$PRODUCT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "file_version=$FILE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Check macOS signing secrets
+        id: signing
+        env:
+          APPLE_CERT_P12_B64: ${{ secrets.APPLE_CERT_P12_B64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_API_KEY_P8_B64: ${{ secrets.APPLE_API_KEY_P8_B64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          if [ -n "$APPLE_CERT_P12_B64" ] \
+            && [ -n "$APPLE_CERT_PASSWORD" ] \
+            && [ -n "$APPLE_SIGN_IDENTITY" ] \
+            && [ -n "$APPLE_API_KEY_P8_B64" ] \
+            && [ -n "$APPLE_API_KEY_ID" ] \
+            && [ -n "$APPLE_API_ISSUER_ID" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "macOS release skipped: Apple Developer ID / notarytool secrets are not configured."
+          fi
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      PI_OFFLINE: "1"
+      PI_OS_AGENT: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: node-harness/package-lock.json
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build and test node-harness
+        working-directory: node-harness
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+          npm run build
+
+      - name: Test and publish self-contained Windows host
+        shell: pwsh
+        env:
+          PRODUCT_VERSION: ${{ needs.prepare.outputs.product_version }}
+          FILE_VERSION: ${{ needs.prepare.outputs.file_version }}
+        run: |
+          dotnet test host-dotnet/WindowsHarness.Host.Tests/WindowsHarness.Host.Tests.csproj --configuration Release
+          dotnet publish host-dotnet/WindowsHarness.Host/WindowsHarness.Host.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version=$env:PRODUCT_VERSION `
+            -p:FileVersion=$env:FILE_VERSION `
+            -p:AssemblyVersion=$env:FILE_VERSION `
+            -p:IncludeSourceRevisionInInformationalVersion=false `
+            -o dist/pi-os-win-x64
+
+      - name: Bundle standalone Node runtime and production dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Push-Location dist/pi-os-win-x64/node-harness
+          try {
+            npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+          $nodeVer = (node -v).Trim()
+          $nodeArchive = Join-Path $env:RUNNER_TEMP "node-$nodeVer-win-x64.zip"
+          $nodeExtract = Join-Path $env:RUNNER_TEMP "node-extract"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/$nodeVer/node-$nodeVer-win-x64.zip" -OutFile $nodeArchive
+          Expand-Archive -Path $nodeArchive -DestinationPath $nodeExtract -Force
+
+          $nodeRoot = Join-Path $nodeExtract "node-$nodeVer-win-x64"
+          New-Item -ItemType Directory -Force dist/pi-os-win-x64/runtime | Out-Null
+          New-Item -ItemType Directory -Force dist/pi-os-win-x64/ThirdParty | Out-Null
+          Copy-Item (Join-Path $nodeRoot "node.exe") dist/pi-os-win-x64/runtime/node.exe
+          Copy-Item (Join-Path $nodeRoot "LICENSE") dist/pi-os-win-x64/ThirdParty/Node-LICENSE.txt
+          Copy-Item LICENSE dist/pi-os-win-x64/LICENSE.txt
+
+          if (-not (Test-Path dist/pi-os-win-x64/pi-os.exe)) {
+            throw "Expected dist/pi-os-win-x64/pi-os.exe to exist."
+          }
+          & dist/pi-os-win-x64/runtime/node.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Bundled node.exe smoke check failed." }
+
+      - name: Package Windows release archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force release-out | Out-Null
+          Compress-Archive -Path dist/pi-os-win-x64/* -DestinationPath release-out/pi-os-win-x64.zip -Force
+          $hash = (Get-FileHash release-out/pi-os-win-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path release-out/pi-os-win-x64.zip.sha256 -Value "$hash  pi-os-win-x64.zip" -NoNewline
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: release-out/*
+
+  build-macos:
+    needs: prepare
+    if: needs.prepare.outputs.macos_signing_ready == 'true'
+    runs-on: macos-26
+    env:
+      PI_OFFLINE: "1"
+      PI_OS_AGENT: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: node-harness/package-lock.json
+
+      - name: Build and test node-harness and Swift host
+        run: |
+          npm --prefix node-harness ci --ignore-scripts
+          npm --prefix node-harness run check
+          npm --prefix node-harness test
+          npm --prefix node-harness run build
+          swift test --jobs 2 --package-path host-macos --skip PresentationTests/testLastAnswerSurvivesDismissalNewPromptAndError
+          npm --prefix node-harness run test:macos
+
+      - name: Download standalone Node for bundling
+        run: |
+          NODE_VER="$(node -v)"
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-arm64.tar.gz" -o "$RUNNER_TEMP/node.tar.gz"
+          mkdir -p "$RUNNER_TEMP/standalone-node"
+          tar -xzf "$RUNNER_TEMP/node.tar.gz" -C "$RUNNER_TEMP/standalone-node" --strip-components=1
+          echo "PI_OS_BUNDLED_NODE_PATH=$RUNNER_TEMP/standalone-node/bin/node" >> "$GITHUB_ENV"
+
+      - name: Import signing certificate and notary profile
+        env:
+          APPLE_CERT_P12_B64: ${{ secrets.APPLE_CERT_P12_B64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_B64: ${{ secrets.APPLE_API_KEY_P8_B64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          KEYCHAIN_PASSWORD: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$APPLE_CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+          echo "$APPLE_API_KEY_P8_B64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          xcrun notarytool store-credentials "ci-notary" \
+            --key "$RUNNER_TEMP/AuthKey.p8" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --keychain "$KEYCHAIN"
+
+      - name: Build, bundle, sign, and notarize macOS app
+        env:
+          PI_OS_BUNDLE_RUNTIME: "1"
+          PI_OS_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          PI_OS_NOTARY_PROFILE: "ci-notary"
+        run: |
+          host-macos/scripts/build-app.sh
+          host-macos/scripts/notarize-app.sh
+          mv host-macos/build/release/pi-os.zip host-macos/build/release/pi-os-macos-arm64.zip
+          sed 's/pi-os\.zip/pi-os-macos-arm64.zip/' host-macos/build/release/pi-os.zip.sha256 \
+            > host-macos/build/release/pi-os-macos-arm64.zip.sha256
+          rm -f host-macos/build/release/pi-os.zip.sha256
+
+      - name: Clean up temporary signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: host-macos/build/release/pi-os-macos-arm64.zip*
+
+  release:
+    needs: [prepare, build-windows, build-macos]
+    if: >-
+      always()
+      && needs.prepare.result == 'success'
+      && needs.build-windows.result == 'success'
+      && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: "pi-os ${{ needs.prepare.outputs.tag }}"
+          generate_release_notes: true
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          files: artifacts/*

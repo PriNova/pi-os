@@ -8,6 +8,7 @@ import { getSupportedThinkingLevels, type Model } from "@earendil-works/pi-ai";
 import { HarnessServer } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
 import { AgentModelSettings } from "../src/agent/modelSettings.js";
+import { ComputerUseSettings } from "../src/agent/computerUseSettings.js";
 import { AgentResourceSettings } from "../src/agent/resourceSettings.js";
 import type { HostClient } from "../src/hostClient.js";
 
@@ -20,8 +21,9 @@ test("model/resource Settings APIs round-trip against injected catalog with no p
   let allowInput = true;
   const resources = new AgentResourceSettings(join(dir, "resources.json"));
   const models = new AgentModelSettings(join(dir, "settings.json"), () => {});
+  const computerUse = new ComputerUseSettings(join(dir, "computer-use.json"), () => {});
   const server = new HarnessServer({ ...loadConfig({}), port: 0, hostToken: "test", readOnly: false, agentEnabled: false }, {
-    modelSettings: models, resourceSettings: resources,
+    modelSettings: models, computerUseSettings: computerUse, resourceSettings: resources,
     hostClient: { getToolNames: async () => allowInput ? ["window.focus", "input.click", "input.typeText", "input.pressKey", "input.keyChord", "input.scroll"] : [] } as unknown as HostClient,
     modelRuntimeFactory: async (trusted = false) => {
       calls.push(trusted);

@@ -39,6 +39,18 @@ defects, so read that document and re-run its verification whenever you change
 `ComputerUseService` or add a new platform host. Invariants are host-neutral;
 mechanisms are Windows-specific — never push them into the shared node layer.
 
+## CUA driver contract verification
+
+Whenever changing `node-harness/src/cua/cuaDriverBackend.ts` or upgrading
+`@trycua/cua-driver`, inspect the live tool schemas (`driver.listToolsJson()`)
+and run the non-destructive real-driver contract test
+(`node-harness/test/cuaDriverContract.test.ts`, included in `npm test`) rather
+than relying only on mocked unit tests. Never combine structured `target` with
+legacy `scope`/`pid`/`window_id` fields, and isolate persisted settings stores
+(`ComputerUseSettings`, `AgentModelSettings`, `AgentResourceSettings`) in
+`HarnessServer` tests so live `%LOCALAPPDATA%\pi-os\` config cannot leak into
+test runs.
+
 ## macOS development and acceptance
 
 Use stable `PI_OS_SIGN_IDENTITY` for installed updates; never silently allow an
@@ -63,3 +75,15 @@ Do not create separate commits for `docs/progress-tracker.md` status updates.
 Include tracker updates in the same commit as the related implementation work
 (when applicable). A standalone tracker commit is only acceptable when no
 implementation change exists in the same session.
+
+## Versioning
+
+Keep the base app version (`X.Y.Z`) aligned across:
+- `node-harness/package.json` (and `node-harness/package-lock.json`)
+- `host-dotnet/WindowsHarness.Host/WindowsHarness.Host.csproj` (`<Version>`)
+- `host-macos/Resources/Info.plist` (`CFBundleShortVersionString`)
+
+Only bump this base version when the user explicitly asks for a version bump.
+Routine merges to `main` rely on `.github/workflows/release.yml` to append
+`-build.<run_number>` for the release tag and Windows `pi-os.exe` file/product
+version metadata automatically.

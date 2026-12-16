@@ -11,13 +11,18 @@ namespace WindowsHarness.Host.Supervisor;
 /// Spawns the node harness as a supervised child process (O.3, handoff §18
 /// topology): one launch covers C# host + node harness.
 /// - Generates a per-host-session auth token and passes it via PI_OS_TOKEN.
-/// - The child runs inside a job object with KILL_ON_JOB_CLOSE, so it dies
-///   even if the host crashes or is force-killed.
+/// - The child runs inside a job object with KILL_ON_JOB_CLOSE and
+///   SILENT_BREAKAWAY_OK, so node.exe dies even if the host crashes or is
+///   force-killed while Win32 desktop apps spawned by cua-repl break away.
 /// - Opt out with PI_OS_SUPERVISOR=0 when running the harness manually
 ///   during development; point at a custom entry with PI_OS_NODE_ENTRY.
 /// </summary>
 internal sealed class NodeSupervisor : IDisposable
 {
+    internal const uint DefaultJobLimitFlags =
+        JobNative.JOB_OBJECT_LIMIT_KILL_ON_JOB_ON_CLOSE
+        | JobNative.JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+
     private readonly IntPtr _job;
     private Process? _child;
     private bool _disposed;
@@ -32,8 +37,7 @@ internal sealed class NodeSupervisor : IDisposable
     {
         _job = JobNative.CreateJobObjectW(IntPtr.Zero, null);
         var limits = new JobNative.JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-        limits.BasicLimitInformation.LimitFlags =
-            JobNative.JOB_OBJECT_LIMIT_KILL_ON_JOB_ON_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = DefaultJobLimitFlags;
         _ = JobNative.SetInformationJobObject(
             _job,
             JobNative.JobObjectExtendedLimitInformationClass,
@@ -59,7 +63,8 @@ internal sealed class NodeSupervisor : IDisposable
             return false;
         }
 
-        var startInfo = new ProcessStartInfo("node.exe", $"\"{entry}\"")
+        var nodeExecutable = ResolveNodeExecutable();
+        var startInfo = new ProcessStartInfo(nodeExecutable, $"\"{entry}\"")
         {
             WorkingDirectory = Path.GetDirectoryName(entry)!,
             UseShellExecute = false,
@@ -80,7 +85,7 @@ internal sealed class NodeSupervisor : IDisposable
         }
         catch (Win32Exception ex)
         {
-            Log.Error($"Could not spawn node.exe ({ex.Message}). Is Node on PATH? Continuing without agent invocations.");
+            Log.Error($"Could not spawn {nodeExecutable} ({ex.Message}). Is Node bundled or on PATH? Continuing without agent invocations.");
             return false;
         }
 
@@ -99,8 +104,15 @@ internal sealed class NodeSupervisor : IDisposable
         _child.BeginOutputReadLine();
         _child.BeginErrorReadLine();
 
-        Log.Info($"Node harness spawned as child (pid={pid}, entry={entry})");
+        Log.Info($"Node harness spawned as child (pid={pid}, node={nodeExecutable}, entry={entry})");
         return true;
+    }
+
+    internal static string ResolveNodeExecutable(string? baseDir = null)
+    {
+        var root = string.IsNullOrWhiteSpace(baseDir) ? AppContext.BaseDirectory : baseDir;
+        var bundled = Path.Combine(root, "runtime", "node.exe");
+        return File.Exists(bundled) ? bundled : "node.exe";
     }
 
     private static string? ResolveEntryScript()
@@ -178,7 +190,28 @@ internal sealed class NodeSupervisor : IDisposable
         {
             try
             {
-                child.Kill(entireProcessTree: true);
+                child.StandardInput.Close();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"Failed to close node harness stdin: {ex.Message}");
+            }
+
+            try
+            {
+                child.WaitForExit(1500);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"Failed waiting for node harness exit: {ex.Message}");
+            }
+
+            try
+            {
+                if (!child.HasExited)
+                {
+                    child.Kill(entireProcessTree: false);
+                }
                 Log.Info("Node harness stopped");
             }
             catch (Exception ex)
@@ -189,7 +222,7 @@ internal sealed class NodeSupervisor : IDisposable
         _child?.Dispose();
 
         // Closing the last job handle kills assigned processes even if the
-        // graceful Kill above failed (or never ran because of a crash path).
+        // shutdown path above failed (or never ran because of a crash path).
         _ = JobNative.CloseHandle(_job);
     }
 
@@ -198,9 +231,10 @@ internal sealed class NodeSupervisor : IDisposable
     /// CsWin32's friendly overloads differ (SafeFileHandle returns) without
     /// adding value for this narrow use.
     /// </summary>
-    private static class JobNative
+    internal static class JobNative
     {
         internal const int JobObjectExtendedLimitInformationClass = 9; // JOBOBJECTINFOCLASS
+        internal const uint JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000;
         internal const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_ON_CLOSE = 0x00002000;
 
         [StructLayout(LayoutKind.Sequential)]

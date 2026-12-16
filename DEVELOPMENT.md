@@ -68,6 +68,13 @@ npm run check
 npm test
 ```
 
+`npm test` preloads `test/no-live-models.mjs` (no live LLM/provider calls) and
+includes `test/cuaDriverContract.test.ts`, a non-destructive real-driver schema
+and argument-validation contract test against `@trycua/cua-driver`.
+
+For manual terminal testing of the Windows `cua-repl` prototype outside the C#
+host, run `npm run cua-proto -- --help` from `node-harness/`.
+
 Run the .NET tests from the repository root:
 
 ```powershell

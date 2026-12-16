@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { test } from "node:test";
 import { HarnessServer } from "../src/server.js";
+import { AgentModelSettings } from "../src/agent/modelSettings.js";
+import { ComputerUseSettings } from "../src/agent/computerUseSettings.js";
+import { AgentResourceSettings } from "../src/agent/resourceSettings.js";
 import { loadConfig } from "../src/config.js";
+
+function isolatedSettings() {
+  return {
+    modelSettings: new AgentModelSettings(resolve("test/fixtures/missing-model-settings.json"), () => {}),
+    computerUseSettings: new ComputerUseSettings(resolve("test/fixtures/missing-computer-use.json"), () => {}),
+    resourceSettings: new AgentResourceSettings(resolve("test/fixtures/missing-resources.json")),
+  };
+}
 
 test("harness health is public; invoke/status/settings all enforce missing/wrong/correct tokens", async () => {
   const server = new HarnessServer({ ...loadConfig({}), port: 0, hostToken: "correct", agentEnabled: false }, {
+    ...isolatedSettings(),
     onInvocation: async () => {},
   });
   const port = await server.listen();
@@ -27,7 +40,7 @@ test("harness health is public; invoke/status/settings all enforce missing/wrong
 
 test("missing configured token fails closed unless insecure dev is explicit; supervised mode forbids opt-out", async () => {
   for (const insecureDev of [false, true]) {
-    const server = new HarnessServer({ ...loadConfig({}), port: 0, hostToken: undefined, insecureDev });
+    const server = new HarnessServer({ ...loadConfig({}), port: 0, hostToken: undefined, insecureDev }, isolatedSettings());
     const port = await server.listen();
     try {
       assert.equal((await fetch(`http://127.0.0.1:${port}/invocations/missing`)).status, insecureDev ? 404 : 401);

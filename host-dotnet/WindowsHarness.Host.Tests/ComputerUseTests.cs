@@ -62,6 +62,7 @@ public sealed class ComputerUseTests
     [InlineData("WindowsTerminal", "CASCADIA_HOSTING_WINDOW_CLASS", "Terminal")]
     [InlineData("Bitwarden", "Chrome_WidgetWin_1", "Bitwarden")]
     [InlineData("WindowsHarness.Host", "HwndWrapper", "pi-os")]
+    [InlineData("pi-os", "HwndWrapper", "pi-os")]
     [InlineData("consent", "#32770", "User Account Control")]
     public void UnsafeTargetsAreBlocked(string process, string className, string title)
     {

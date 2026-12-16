@@ -152,6 +152,72 @@ public sealed class OverlayPlacementTests
         Assert.False(DesktopBackgroundPolicy.IsActive(desktop, pointerWindow));
     }
 
+    [Fact]
+    public void NullTargetAnchorsToCursorMonitor()
+    {
+        var laptopWithDpi = LaptopMonitor with { Dpi = 120 };
+        var externalWithDpi = ExternalMonitor with { Dpi = 144 };
+        var snapshot = new DesktopContextSnapshot
+        {
+            Id = "ctx-desktop-root",
+            CapturedAt = DateTimeOffset.UtcNow,
+            Cursor = new Point2D { X = 600, Y = 400 },
+            ForegroundWindow = null,
+            WindowUnderCursor = null,
+            TargetWindow = null,
+            Monitors = [laptopWithDpi, externalWithDpi],
+        };
+
+        var placement = OverlayWindow.ResolvePlacement(snapshot, target: null);
+
+        Assert.Equal(externalWithDpi.Bounds, placement.AnchorBounds);
+        Assert.Equal(externalWithDpi.WorkArea, placement.WorkArea);
+        Assert.Equal(1.5, placement.DpiScale);
+    }
+
+    [Fact]
+    public void NullTargetWithCursorOutsideMonitorsFallsBackToFirstMonitor()
+    {
+        var snapshot = new DesktopContextSnapshot
+        {
+            Id = "ctx-desktop-root-outside",
+            CapturedAt = DateTimeOffset.UtcNow,
+            Cursor = new Point2D { X = 9999, Y = 9999 },
+            ForegroundWindow = null,
+            WindowUnderCursor = null,
+            TargetWindow = null,
+            Monitors = [LaptopMonitor with { Dpi = 120 }, ExternalMonitor],
+        };
+
+        var placement = OverlayWindow.ResolvePlacement(snapshot, target: null);
+
+        Assert.Equal(LaptopMonitor.Bounds, placement.AnchorBounds);
+        Assert.Equal(LaptopMonitor.WorkArea, placement.WorkArea);
+        Assert.Equal(1.25, placement.DpiScale);
+    }
+
+    [Fact]
+    public void NullTargetWithNoMonitorsFallsBackToDefaultBounds()
+    {
+        var snapshot = new DesktopContextSnapshot
+        {
+            Id = "ctx-desktop-root-empty",
+            CapturedAt = DateTimeOffset.UtcNow,
+            Cursor = new Point2D { X = 100, Y = 100 },
+            ForegroundWindow = null,
+            WindowUnderCursor = null,
+            TargetWindow = null,
+            Monitors = [],
+        };
+
+        var placement = OverlayWindow.ResolvePlacement(snapshot, target: null);
+
+        var expectedBounds = new Rect { X = 0, Y = 0, Width = 1920, Height = 1080 };
+        Assert.Equal(expectedBounds, placement.AnchorBounds);
+        Assert.Equal(expectedBounds, placement.WorkArea);
+        Assert.Equal(1.0, placement.DpiScale);
+    }
+
     private static DesktopContextSnapshot Snapshot(
         WindowContext foreground, WindowContext underCursor, Point2D cursor) => new()
     {

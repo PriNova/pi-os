@@ -27,15 +27,49 @@ public sealed class CapturePipeline
         _store = store;
     }
 
-    public async Task<DesktopContextSnapshot?> CaptureAsync()
+    public async Task<DesktopContextSnapshot?> CaptureAsync(bool includeUia = true, bool includeScreenshot = true)
     {
         try
         {
             var foreground = await Task.Run(() => _windows.CaptureForeground());
             if (foreground is null)
             {
-                Log.Warn("Capture aborted: no foreground window");
-                return null;
+                var rootCursor = _windows.CaptureCursor();
+                var rootMonitors = _windows.CaptureMonitors();
+                WindowContext? rootUnderCursor = null;
+                try
+                {
+                    rootUnderCursor = await Task.Run(() => _windows.CaptureWindowAt(rootCursor));
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"Desktop-root under-cursor capture failed: {ex.Message}");
+                }
+
+                var rootCursorMonitorId = WindowInfoService.MonitorIdAt(rootCursor, rootMonitors);
+                var rootSnapshot = new DesktopContextSnapshot
+                {
+                    Id = _store.NewId(),
+                    CapturedAt = DateTimeOffset.Now,
+                    Cursor = rootCursor,
+                    ForegroundWindow = null,
+                    WindowUnderCursor = rootUnderCursor is null
+                        ? null
+                        : rootUnderCursor with { MonitorId = rootCursorMonitorId },
+                    TargetWindow = null,
+                    Screenshot = null,
+                    Monitors = rootMonitors,
+                    Environment = new EnvironmentInfo
+                    {
+                        KeyboardLayout = InputLanguageManager.Current.CurrentInputLanguage.Name,
+                        SessionId = System.Diagnostics.Process.GetCurrentProcess().SessionId,
+                    },
+                };
+
+                _store.Put(rootSnapshot);
+                Log.Info($"Pinned {rootSnapshot.Id}: target=none (desktop root) " +
+                         $"placement=cursor-monitor monitors={rootMonitors.Count} shot=none");
+                return rootSnapshot;
             }
 
             // Use one cursor sample for the under-pointer window, UIA element,
@@ -54,15 +88,25 @@ public sealed class CapturePipeline
                 ? cursorMonitorId
                 : WindowInfoService.MonitorIdFor(target, monitors);
 
-            var focusedElement = await Task.Run(() => _uia.CaptureFocused());
-            var elementUnderCursor = underCursor is null
-                ? null
-                : await Task.Run(() => _uia.CaptureElementUnderCursor(cursor));
-            var selectedDesktopItems = desktopBackground
-                ? await Task.Run(() => _uia.CaptureDesktopSelection(cursor))
-                : null;
+            var focusedTask = includeUia
+                ? Task.Run(() => _uia.CaptureFocused())
+                : Task.FromResult<UiaElementSummary?>(null);
+            var underCursorTask = includeUia && underCursor is not null
+                ? Task.Run(() => _uia.CaptureElementUnderCursor(cursor))
+                : Task.FromResult<UiaElementSummary?>(null);
+            var desktopSelectionTask = includeUia && desktopBackground
+                ? Task.Run(() => _uia.CaptureDesktopSelection(cursor))
+                : Task.FromResult<DesktopSelectionCapture?>(null);
+            var screenshotTask = includeScreenshot
+                ? Task.Run(() => _screenshots.CaptureWindow(target))
+                : Task.FromResult<ScreenshotRef?>(null);
 
-            var screenshot = await Task.Run(() => _screenshots.CaptureWindow(target));
+            await Task.WhenAll(focusedTask, underCursorTask, desktopSelectionTask, screenshotTask);
+
+            var focusedElement = focusedTask.Result;
+            var elementUnderCursor = underCursorTask.Result;
+            var selectedDesktopItems = desktopSelectionTask.Result;
+            var screenshot = screenshotTask.Result;
 
             var snapshot = new DesktopContextSnapshot
             {
@@ -95,7 +139,7 @@ public sealed class CapturePipeline
                      $"title='{Truncate(target.Title)}' placement=" +
                      $"{(desktopBackground ? "cursor-monitor" : "target-window")} " +
                      $"monitors={monitors.Count} desktopSelection=" +
-                     $"{(desktopBackground ? selectedDesktopItems?.TotalCount.ToString() ?? "unavailable" : "n/a")} " +
+                     $"{(desktopBackground ? (!includeUia ? "skipped" : selectedDesktopItems?.TotalCount.ToString() ?? "unavailable") : "n/a")} " +
                      $"shot={(snapshot.Screenshot?.ImageId ?? "none")}");
             return snapshot;
         }
@@ -139,7 +183,19 @@ public sealed class CapturePipeline
                 ? cursorMonitorId
                 : WindowInfoService.MonitorIdFor(refreshedTarget, monitors);
 
-            var screenshot = await Task.Run(() => _screenshots.CaptureWindow(refreshedTarget));
+            var screenshotTask = Task.Run(() => _screenshots.CaptureWindow(refreshedTarget));
+            var focusedTask = Task.Run(() => _uia.CaptureFocused());
+            var underCursorTask = underCursor is null
+                ? Task.FromResult<UiaElementSummary?>(null)
+                : Task.Run(() => _uia.CaptureElementUnderCursor(cursor));
+            var desktopSelectionTask = desktopBackground
+                ? Task.Run(() => _uia.CaptureDesktopSelection(cursor))
+                : Task.FromResult<DesktopSelectionCapture?>(null);
+
+            await Task.WhenAll(screenshotTask, focusedTask, underCursorTask, desktopSelectionTask);
+
+            var screenshot = screenshotTask.Result;
+            var selection = desktopSelectionTask.Result;
             var refreshed = previous with
             {
                 CapturedAt = DateTimeOffset.Now,
@@ -150,28 +206,15 @@ public sealed class CapturePipeline
                     ? null
                     : underCursor with { MonitorId = cursorMonitorId },
                 Screenshot = screenshot ?? previous.Screenshot,
-                FocusedElement = await Task.Run(() => _uia.CaptureFocused()),
-                ElementUnderCursor = underCursor is null
-                    ? null
-                    : await Task.Run(() => _uia.CaptureElementUnderCursor(cursor)),
-                SelectedDesktopItems = null,
-                SelectedDesktopItemCount = null,
-                SelectedDesktopItemsTruncated = null,
+                FocusedElement = focusedTask.Result,
+                ElementUnderCursor = underCursorTask.Result,
+                SelectedDesktopItems = selection?.Items,
+                SelectedDesktopItemCount = selection?.TotalCount,
+                SelectedDesktopItemsTruncated = selection is not null
+                    ? selection.TotalCount > selection.Items.Count
+                    : null,
                 Monitors = monitors,
             };
-
-            if (desktopBackground)
-            {
-                var selection = await Task.Run(() => _uia.CaptureDesktopSelection(cursor));
-                refreshed = refreshed with
-                {
-                    SelectedDesktopItems = selection?.Items,
-                    SelectedDesktopItemCount = selection?.TotalCount,
-                    SelectedDesktopItemsTruncated = selection is not null
-                        ? selection.TotalCount > selection.Items.Count
-                        : null,
-                };
-            }
 
             _store.Put(refreshed);
             Log.Info($"Refreshed {refreshed.Id}: title='{Truncate(refreshedTarget.Title)}'");
