@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { supportDirectory } from "../platformPaths.js";
-import { LEGACY_VOICE_PROMPT, PRE_CANVAS_VOICE_PROMPT, REALTIME_VOICE_CONFIG, isSupportedVoice } from "./config.js";
+import { LEGACY_VOICE_PROMPT, PRE_CANVAS_VOICE_PROMPT, VERBATIM_CANVAS_PROMPT, REALTIME_VOICE_CONFIG, isSupportedVoice } from "./config.js";
 import { RealtimeVoiceValidationError } from "./validation.js";
 
 export interface StoredRealtimeVoiceSettings {
@@ -49,6 +49,7 @@ function normalizeSettings(raw: unknown): StoredRealtimeVoiceSettings {
     && record.systemPrompt.trim().length > 0
     && record.systemPrompt !== LEGACY_VOICE_PROMPT
     && record.systemPrompt !== PRE_CANVAS_VOICE_PROMPT
+    && record.systemPrompt !== VERBATIM_CANVAS_PROMPT
     ? record.systemPrompt.slice(0, REALTIME_VOICE_CONFIG.maxPromptChars)
     : REALTIME_VOICE_CONFIG.defaultSystemPrompt;
   const hotkeyEnabled = typeof record.hotkeyEnabled === "boolean"

@@ -25,14 +25,21 @@ export const LEGACY_VOICE_PROMPT =
   " When a reply is appended to a delegation item, read " +
   "that reply aloud verbatim. Do not merely confirm that you forwarded the task.";
 
-export const PRE_CANVAS_VOICE_PROMPT =
+const QUIET_DELEGATION_PROMPT =
   DELEGATION_INSTRUCTIONS +
   " Acknowledge a new task briefly once. While Pi works, " +
   "remain silent unless the user addresses you, clarification is required, " +
   "or a confirmed blocker needs attention. Never narrate intermediate steps " +
   "or volunteer progress. If asked, report only confirmed progress. " +
-  "Keep control messages private. Read the latest delegation's final " +
+  "Keep control messages private.";
+
+const CANVAS_GUIDANCE = " Delegate on-screen ‘where’ and ‘show me’ requests to Pi for visual guidance, not clicks. Delegate drawing, removing marks and clearing the canvas too.";
+
+export const PRE_CANVAS_VOICE_PROMPT =
+  QUIET_DELEGATION_PROMPT + " Read the latest delegation's final " +
   "speakable result or confirmed failure aloud once, verbatim.";
+
+export const VERBATIM_CANVAS_PROMPT = PRE_CANVAS_VOICE_PROMPT + CANVAS_GUIDANCE;
 
 export const REALTIME_VOICE_CONFIG = {
   // Upstream Codex Realtime WebRTC call endpoint (V3 / FramelessBidi).
@@ -53,8 +60,12 @@ export const REALTIME_VOICE_CONFIG = {
   defaultVoice: "cove",
   defaultHotkeyEnabled: true,
 
-  defaultSystemPrompt: PRE_CANVAS_VOICE_PROMPT +
-    " Delegate on-screen ‘where’ and ‘show me’ requests to Pi for visual guidance, not clicks. Delegate drawing, removing marks and clearing the canvas too.",
+  defaultSystemPrompt: QUIET_DELEGATION_PROMPT +
+    " Answer directly in one short sentence by default. Use a second only if needed. " +
+    "Summarize Pi's latest final result or confirmed failure once. Preserve important " +
+    "warnings, uncertainty and required next steps. Skip recaps, technical details " +
+    "and follow-up offers. Give more detail or read exact wording when requested." +
+    CANVAS_GUIDANCE,
 
   // Bounds.
   maxSdpBytes: 300 * 1024,

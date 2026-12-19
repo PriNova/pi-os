@@ -8,7 +8,7 @@ export const CANVAS_TOOLS = ["canvas_observe", "canvas_draw", "canvas_remove", "
 export function registerCanvasTools(pi: ExtensionAPI, host: HostClient, contextId: string, dir: string,
   supportsImages: () => boolean) {
   pi.on("before_agent_start", ({ systemPrompt }) => ({
-    systemPrompt: systemPrompt + "\nFor on-screen ‘where’ or ‘show me’, point without acting. Use canvas_observe then canvas_draw for SVG drawings or sparse numbered labels. Reobserve after UI changes. Use canvas_remove for one mark, canvas_clear for all.",
+    systemPrompt: systemPrompt + "\nFor on-screen ‘where’ or ‘show me’, point without acting. Use canvas_observe then canvas_draw for SVG drawings or sparse numbered labels. For a different active app use target='foreground'. Reobserve after UI changes. Use canvas_remove for one mark, canvas_clear for all.",
   }));
   const empty = Type.Object({}, { additionalProperties: false });
   const id = Type.String({ minLength: 1, maxLength: 64 });
@@ -20,11 +20,13 @@ export function registerCanvasTools(pi: ExtensionAPI, host: HostClient, contextI
   };
   const report = (result: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(result) }], details: {} });
   pi.registerTool({
-    name: "canvas_observe", label: "Observe Desktop Canvas", parameters: empty,
-    description: "For pointing, drawing or explaining on screen, clear prior marks and capture the pinned foreground window. Returns the frameId and pixel dimensions for canvas_draw. Never use as input authorization.",
-    async execute(_call, _args, signal) {
+    name: "canvas_observe", label: "Observe Desktop Canvas", parameters: Type.Object({
+      target: Type.Optional(Type.Union([Type.Literal("pinned"), Type.Literal("foreground")])),
+    }, { additionalProperties: false }),
+    description: "For pointing, drawing or explaining on screen, clear prior marks and capture the pinned window (default) or use target='foreground' for the currently active app without changing the pin. Verify the intended app in the image before drawing. Returns the frameId and pixel dimensions for canvas_draw. Never use as input authorization.",
+    async execute(_call, { target }, signal) {
       if (!supportsImages()) throw new Error("Canvas observation requires an image-capable model.");
-      const shot = await invoke<ScreenshotRef>("observe", {}, signal);
+      const shot = await invoke<ScreenshotRef>("observe", target === undefined ? {} : { target }, signal);
       if (!shot?.filePath || !shot.imageId || !shot.bounds) throw new Error("Missing canvas frame.");
       const image = await loadScreenshotImage(shot.filePath, dir);
       signal?.throwIfAborted();

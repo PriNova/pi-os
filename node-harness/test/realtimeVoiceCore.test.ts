@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { LEGACY_VOICE_PROMPT, PRE_CANVAS_VOICE_PROMPT, REALTIME_VOICE_CONFIG, byteLength, isSupportedVoice } from "../src/realtime-voice/config.js";
+import { LEGACY_VOICE_PROMPT, PRE_CANVAS_VOICE_PROMPT, VERBATIM_CANVAS_PROMPT, REALTIME_VOICE_CONFIG, byteLength, isSupportedVoice } from "../src/realtime-voice/config.js";
 import { decodeAccountIdFromToken, hasOpenaiCodexAuth, resolveOpenaiCodexAuth } from "../src/realtime-voice/auth.js";
 import { RealtimeVoiceSettingsStore } from "../src/realtime-voice/settings.js";
 import {
@@ -106,7 +106,11 @@ test("realtime-voice settings store persists, validates, and resets atomically",
     assert.match(upgraded.systemPrompt, /remain silent/);
     store.update({ systemPrompt: PRE_CANVAS_VOICE_PROMPT });
     assert.match(new RealtimeVoiceSettingsStore(file, () => {}).get().systemPrompt, /visual guidance/);
-    const customized = PRE_CANVAS_VOICE_PROMPT + " Speak German.";
+    store.update({ systemPrompt: VERBATIM_CANVAS_PROMPT });
+    const concise = new RealtimeVoiceSettingsStore(file, () => {}).get().systemPrompt;
+    assert.match(concise, /one short sentence/);
+    assert.doesNotMatch(concise, /verbatim/);
+    const customized = VERBATIM_CANVAS_PROMPT + " Speak German.";
     store.update({ systemPrompt: customized });
     assert.equal(new RealtimeVoiceSettingsStore(file, () => {}).get().systemPrompt, customized);
 

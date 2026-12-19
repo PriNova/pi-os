@@ -49,7 +49,7 @@ internal static class DesktopCanvas
             && ComputerUseService.TargetStillValid(window);
     }
 
-    private static ComputerUseException Stale() => new("stale_frame", "Bring the pinned window forward and call canvas_observe again.");
+    private static ComputerUseException Stale() => new("stale_frame", "Bring the intended window forward and retry canvas_observe with target='foreground' if it differs from the pin.");
 
     // Out-of-context accessibility notifications are delivered on the installing UI thread.
     // Custom-rendered applications may not publish scroll events.
@@ -181,7 +181,6 @@ internal static class DesktopCanvas
             SetWindowLongW(handle, exStyle, GetWindowLongW(handle, exStyle) | transparent | noActivate | toolWindow);
             if ((GetWindowLongW(handle, exStyle) & (transparent | noActivate)) != (transparent | noActivate))
                 throw new InvalidOperationException("Cannot enable click-through.");
-            SetWindowDisplayAffinity(handle, 0x11);
             Show();
             if (!SetWindowPos(handle, -1, clip.X, clip.Y, clip.Width, clip.Height, 0x10))
                 throw new InvalidOperationException("Cannot place canvas.");
@@ -199,7 +198,6 @@ internal static class DesktopCanvas
 
         [DllImport("user32.dll")] private static extern int GetWindowLongW(nint hwnd, int index);
         [DllImport("user32.dll")] private static extern int SetWindowLongW(nint hwnd, int index, int value);
-        [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(nint hwnd, uint affinity);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, uint flags);
     }
 }

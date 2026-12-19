@@ -86,7 +86,7 @@ public sealed class HostApiServer
         {
             tools = new object[]
             {
-                Descriptor("canvas.observe", "Capture a foreground canvas frame.", ["contextId"]),
+                Descriptor("canvas.observe", "Capture a canvas frame. Optional target: pinned (default) or foreground.", ["contextId"], optionalStrings: ["target"]),
                 Descriptor("canvas.draw", "Draw an SVG fragment.", ["contextId", "frameId", "id", "svg"], ["ttlMs"]),
                 Descriptor("canvas.remove", "Remove an annotation.", ["contextId", "id"]),
                 Descriptor("canvas.list", "List annotations.", ["contextId"]),
@@ -148,7 +148,15 @@ public sealed class HostApiServer
                     if (toolName == "canvas.observe")
                     {
                         var pinned = _store.Get(contextId);
-                        if (pinned?.TargetWindow is not { } target) return OkOrFailEnvelope("unknown_context", "No pinned window.");
+                        if (pinned is null) return OkOrFailEnvelope("unknown_context", "Unknown canvas context.");
+                        var mode = args.TryGetProperty("target", out _) ? RequiredString(args, "target") : "pinned";
+                        var target = mode switch
+                        {
+                            "pinned" => pinned.TargetWindow,
+                            "foreground" => _windows.CaptureForeground(),
+                            _ => throw new ArgumentException("Expected canvas target pinned or foreground.")
+                        };
+                        if (target is null) return OkOrFailEnvelope("stale_frame", $"No {mode} window available.");
                         var (generation, window) = await ui.InvokeAsync(() => DesktopCanvas.Begin(contextId, target), System.Windows.Threading.DispatcherPriority.Normal, token);
                         var shot = await _pipeline.CaptureScreenshotAsync(pinned with { TargetWindow = window });
                         return OkEnvelope(await ui.InvokeAsync(() => DesktopCanvas.Bind(generation, contextId, window, shot),
@@ -342,11 +350,11 @@ public sealed class HostApiServer
     }
 
     private static object Descriptor(string name, string description, string[] requiredArgs,
-        string[]? numbers = null, string[]? arrays = null)
+        string[]? numbers = null, string[]? arrays = null, string[]? optionalStrings = null)
     {
         numbers ??= [];
         arrays ??= [];
-        var propertyNames = requiredArgs.Concat(numbers).Concat(arrays).Distinct();
+        var propertyNames = requiredArgs.Concat(numbers).Concat(arrays).Concat(optionalStrings ?? []).Distinct();
         return new
         {
             name,

@@ -29,6 +29,7 @@ test("canvas binds tools to the pinned context and delivers a frame with pixel c
   assert.deepEqual([...tools.keys()].sort(), [...CANVAS_TOOLS].sort());
   const { content } = await tools.get("canvas_observe").execute("call", {});
   assert.deepEqual(JSON.parse(content[0].text), { frameId: "frame", viewBox: [0, 0, 800, 600] });
+  assert.deepEqual(calls[0], ["canvas.observe", { contextId: "pinned" }]);
   assert.equal(content[1].type, "image");
   const args = { id: "label", frameId: "frame", svg: "<text>Hi</text>" };
   await tools.get("canvas_draw").execute("call", { ...args, contextId: "other" });
@@ -44,4 +45,15 @@ test("cancelled draws and text-only observations never hit the host", async () =
   await assert.rejects(tools.get("canvas_observe").execute("call", {}), /image-capable/);
   await assert.rejects(tools.get("canvas_draw").execute("call", {}, AbortSignal.abort()), /abort/i);
   assert.deepEqual(calls, []);
+});
+
+test("foreground observation keeps the session context and scopes targeting to observe", async () => {
+  const { calls, tools } = fixture();
+  const observe = tools.get("canvas_observe");
+  await observe.execute("call", { target: "foreground", contextId: "other" });
+  await observe.execute("call", {});
+  assert.deepEqual(calls, [
+    ["canvas.observe", { target: "foreground", contextId: "pinned" }],
+    ["canvas.observe", { contextId: "pinned" }],
+  ]);
 });
