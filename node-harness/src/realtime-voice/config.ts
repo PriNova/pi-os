@@ -48,7 +48,7 @@ export const REALTIME_VOICE_CONFIG = {
   // Fixed model, data channel, and protocol headers.
   model: "gpt-live-1-codex",
   dataChannel: "oai-events",
-  originator: "codex-voice",
+  originator: "pi-os",
   openaiAlpha: "quicksilver=v2",
 
   // Upstream V3/Frameless voice allowlist and default.

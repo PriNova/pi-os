@@ -159,6 +159,8 @@ notification can leave marks out of date until cleared or expired.
 
 ### Realtime Voice (Windows)
 
+> **Experimental / use at your own risk:** Realtime Voice uses an unofficial ChatGPT/Codex backend endpoint with your ChatGPT OAuth session. `pi-os` is not affiliated with or endorsed by OpenAI. Using consumer OAuth outside official OpenAI clients may violate OpenAI's Terms of Use, stop working without notice, or put your account at risk.
+
 `pi-os` supports live, two-way **Realtime Voice** on Windows using your existing **ChatGPT / Codex OAuth** subscription (**Settings → Accounts → Sign in with ChatGPT**) and WebRTC (`gpt-live-1-codex`, hosted inside a hidden WebView2 runtime with built-in echo cancellation):
 
 - **Start / stop:** Press **`Ctrl+Alt+V`** (toggled in **Settings… → Realtime Voice**), click **Voice** in the `Ctrl+Alt+Space` prompt footer, or use the system tray menu (**Start / Stop Realtime Voice**).

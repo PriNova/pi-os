@@ -142,6 +142,8 @@
             <!-- Tab 3: Realtime Voice -->
             <TabItem Header="Realtime Voice">
                 <StackPanel x:Name="RealtimeVoicePanel" Margin="4,12,4,6">
+                    <TextBlock Foreground="#FFE0A84B" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"
+                               Text="Experimental, use at your own risk: Realtime Voice uses an unofficial ChatGPT/Codex endpoint with your OAuth session. pi-os is not affiliated with OpenAI; this may violate OpenAI's Terms of Use or stop working without notice."/>
                     <TextBlock x:Name="VoiceAuthStatusLabel" Foreground="#FF9E9E9E" FontSize="11"
                                TextWrapping="Wrap" Margin="0,0,0,10"
                                Text="Checking Codex OAuth status…"/>

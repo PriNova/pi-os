@@ -1,6 +1,6 @@
 {
   "name": "pi-os-node-harness",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Local node harness receiving hotkey invocations from the C# Windows host and running the pi agent session.",

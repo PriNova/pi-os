@@ -197,7 +197,7 @@ export class RealtimeVoiceService {
         authorization: `Bearer ${credential.bearer}`,
         originator: REALTIME_VOICE_CONFIG.originator,
         "x-session-id": randomUUID(),
-        "user-agent": "codex-voice/0.1",
+        "user-agent": "pi-os",
         "openai-alpha": REALTIME_VOICE_CONFIG.openaiAlpha,
         "content-type": "application/json",
       };
